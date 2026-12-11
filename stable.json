@@ -1,8 +1,8 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "url": "https://aka.doubaocdn.com/s/LamnnEu0Yr",
-  "size": 313924,
-  "md5": "5657d14d36e8c84bc1514aeab86e2452",
-  "notes": "修复推荐页：推荐卡片与“换一批”分离，接入热门歌单、失败重试与整单载入；补回歌词、音效、解灰和更新下载器。"
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "url": "https://aka.doubaocdn.com/s/88UOA3URiy",
+  "size": 314271,
+  "md5": "f521bc3276a48d57cdd04df7e31f6308",
+  "notes": "手机端底部导航改为悬浮 Dock，加入“我的曲库”常驻入口；曲库标题、迷你播放器提示与 Dock 选中态同步调整。"
 }

@@ -17,7 +17,7 @@ YUMI 的极简独立版：只保留听歌需要的基础功能，单独仓库、
 - **歌词**：播放页歌词预览 + 全屏滚动歌词，支持 LRC 时间轴和翻译
 - **音效**：关闭/流行/摇滚/古典/人声/爵士/电子/低音八档均衡器预设，播放中即时切换
 - **解灰**：网易云 VIP/版权受限时，可填自己的 UnblockNeteaseMusic 兼容服务；留空走内置兜底线路
-- **资料库**：收藏、最近播放、本地歌单（新建、重命名、删除、添加歌曲）
+- **我的曲库**：收藏、最近播放、本地歌单（新建、重命名、删除、添加歌曲）；手机端为常驻悬浮 Dock 入口
 - **手机 / 车机双布局**：自动按屏幕宽度与横竖屏判断，也可在设置里手动锁定；车机保留方向键媒体控制
 - **云同步**：登录 YUMI 云账号后同步收藏、歌单和最近播放
 - **本地缓存**：在线歌曲整首缓存，二次播放不再走网络
@@ -104,7 +104,7 @@ public static final String BASE = "https://splayer-music.pages.dev";
 
 ```
 app/src/main/java/com/yumi/lite/
-├── LiteActivity.java        # 单 Activity：首页/搜索/资料库/设置/播放页/队列
+├── LiteActivity.java        # 单 Activity：首页/搜索/我的曲库/设置/播放页/队列
 ├── LiteKit.java             # 颜色、dp/sp、玻璃层、点压、圆角、SeekBar 样式
 ├── LiteIcons.java           # 24 网格矢量图标
 ├── LiteArt.java             # 封面加载与占位

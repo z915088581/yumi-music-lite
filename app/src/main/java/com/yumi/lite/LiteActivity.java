@@ -212,7 +212,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         navBar = nav;
         addNavItem(nav, "推荐", LiteIcons.HOME, PAGE_HOME, true);
         addNavItem(nav, "搜索", LiteIcons.SEARCH, PAGE_SEARCH, true);
-        addNavItem(nav, "资料库", LiteIcons.PLAYLIST, PAGE_LIBRARY, true);
+        addNavItem(nav, "曲库", LiteIcons.PLAYLIST, PAGE_LIBRARY, true);
 
         View flex = new View(this);
         rail.addView(flex, new LinearLayout.LayoutParams(1, 0, 1f));
@@ -240,17 +240,49 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         shell.addView(buildMini(), new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
+        FrameLayout dockHost = new FrameLayout(this);
+        dockHost.setPadding(dp(12), dp(4), dp(12), dp(9));
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setGravity(Gravity.CENTER);
-        navBar.setPadding(dp(6), dp(4), dp(6), dp(4));
-        navBar.setBackgroundColor(0x99070A0E);
-        addNavItem(navBar, "推荐", LiteIcons.HOME, PAGE_HOME, false);
-        addNavItem(navBar, "搜索", LiteIcons.SEARCH, PAGE_SEARCH, false);
-        addNavItem(navBar, "资料库", LiteIcons.PLAYLIST, PAGE_LIBRARY, false);
-        addNavItem(navBar, "设置", LiteIcons.SETTINGS, PAGE_SETTINGS, false);
-        shell.addView(navBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
+        navBar.setPadding(dp(5), dp(5), dp(5), dp(5));
+        navBar.setBackground(LiteKit.glass(this, 30, dp(28)));
+        if (android.os.Build.VERSION.SDK_INT >= 21) navBar.setElevation(dp(10));
+        addDockItem(navBar, "推荐", LiteIcons.HOME, PAGE_HOME);
+        addDockItem(navBar, "搜索", LiteIcons.SEARCH, PAGE_SEARCH);
+        addDockItem(navBar, "我的曲库", LiteIcons.PLAYLIST, PAGE_LIBRARY);
+        addDockItem(navBar, "设置", LiteIcons.SETTINGS, PAGE_SETTINGS);
+        int dockW = Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(380));
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                dockW, dp(62), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+        dlp.bottomMargin = dp(3);
+        dockHost.addView(navBar, dlp);
+        shell.addView(dockHost, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(74)));
+    }
+
+    private void addDockItem(LinearLayout parent, String label, int iconType, final int target) {
+        final LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(dp(4), dp(5), dp(4), dp(4));
+        parent.addView(item, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        ImageView ic = LiteKit.icon(this, iconType, LiteKit.DIM, 20);
+        item.addView(ic, new LinearLayout.LayoutParams(dp(21), dp(21)));
+        TextView t = LiteKit.text(this, label, 8.5f, LiteKit.DIM);
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(3);
+        item.addView(t, lp);
+        item.setTag(new Object[]{ic, t, Integer.valueOf(target)});
+        LiteKit.press(item);
+        item.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showPage(target); }
+        });
+        navItems.add(item);
     }
 
     private void addNavItem(LinearLayout parent, String label, int iconType, final int target,
@@ -344,7 +376,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         ilp.leftMargin = dp(11);
         mini.addView(info, ilp);
         miniTitle = LiteKit.bold(this, "还没有播放", 13, LiteKit.TEXT);
-        miniArtist = LiteKit.text(this, "从搜索或资料库开始", 10, LiteKit.WEAK);
+        miniArtist = LiteKit.text(this, "从搜索或我的曲库开始", 10, LiteKit.WEAK);
         info.addView(miniTitle);
         info.addView(miniArtist);
 
@@ -387,7 +419,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             pageTitle.setText("搜索");
             pageSubtitle.setText("网易云 / 酷狗 / 酷我 / QQ / 汽水");
         } else if (p == PAGE_LIBRARY) {
-            pageTitle.setText("资料库");
+            pageTitle.setText("我的曲库");
             pageSubtitle.setText("收藏、最近与歌单");
         } else {
             pageTitle.setText("设置");
@@ -423,7 +455,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             if (car()) {
                 item.setBackground(on ? LiteKit.round(0x222FC6C6, dp(12)) : null);
             } else {
-                item.setBackground(on ? LiteKit.round(0x112FC6C6, dp(10)) : null);
+                item.setBackground(on ? LiteKit.round(0x262FC6C6, dp(18)) : null);
             }
         }
     }
