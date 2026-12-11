@@ -1,0 +1,2041 @@
+package com.yumi.lite;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Environment;
+import android.provider.Settings;
+import android.util.Base64;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import com.yumi.lite.model.Song;
+import com.yumi.lite.store.FavoritesStore;
+import com.yumi.lite.store.PlaylistStore;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * v356 云账号：唯一 8 位数字 ID 登录，昵称允许重复。
+ *
+ * <p>账号快照落盘前用密码派生密钥做 AES-CBC + HMAC 校验；公开 JSON 桶里只有
+ * 账号 ID、盐、密码哈希和密文，收藏/歌单/昵称不会裸露。密码只存 PBKDF2 加盐哈希，
+ * 密钥由同一密码派生，服务端无法解密。</p>
+ *
+ * <p>同一 ID + 密码可在多台设备登录；每次登录把云端快照并入本机，再把本机并集回写，
+ * 因此多设备之间可以逐步收敛。没有任何设备绑定或“唯一在线”限制。</p>
+ */
+public class CloudAccount {
+    // v432：Extendsclass 在部分移动网络下直接返回 HTTP 404（FileNotFoundException），
+    // 账号桶迁到 pandakit 的私有 JSONBin；bin 仍只放加密快照，key 仅用于读写该 bin。
+    public static final String READ_URL = "https://jsonbin.pandakit.net/api/bins/Vgxg2HZVIFU?key=VQ08OggNIaOpxTesZgZ3JQ";
+    public static final String WRITE_URL = READ_URL;
+    /** Extendsclass API 作为旧入口兜底。 */
+    public static final String READ_URL_ALT = "https://extendsclass.com/api/json-storage/bin/edacbca";
+    // v385：部分老车机无法和 Cloudflare 完成 TLS 握手；HTTPS 失败后走同一 JSON 桶的 HTTP 通道。
+    public static final String READ_URL_HTTP = "http://json.extendsclass.com/bin/edacbca";
+    public static final String WRITE_URL_HTTP = "http://json.extendsclass.com/bin/edacbca";
+    private static boolean cloudHttpFallback = false;
+
+    // v434：手机网络已经把 pandakit 的 Cloudflare 桶打成 404。账号快照改走
+    // 已部署且音源/反馈一直在用的 Pages Worker：把加密 root 存进一条 MIYO 帖的
+    // 1×1 透明 SVG 注释里。读帖/发帖和 MIYO 共用同一条链路，不新增服务器。
+    public static final String MIYO_READ_URL = "https://splayer-music.pages.dev/api/yumi/miyo";
+    public static final String MIYO_WRITE_URL = "https://splayer-music.pages.dev/api/yumi/miyo/post";
+    public static final String MIYO_DELETE_URL = "https://splayer-music.pages.dev/api/yumi/miyo/post/delete";
+    public static final String MIYO_UID = "yumi_cloud";
+    public static final String MIYO_IMAGE_PREFIX = "data:image/svg+xml;base64,";
+    private static final String GUARD_KEY_MIYO_POST = "miyo_post_id";
+
+    /**
+     * v387 账号防删护栏。
+     *
+     * 公开 JSON 桶没有回收站：一次 PUT {} 就能把整个账号目录抹掉。App 侧无法阻止
+     * 外部写入，但可以做到“绝不亲手写空、读到空就自愈”：每次成功写入前把完整根
+     * 落到本机 SharedPreferences + files + 外置 YUMI 目录；如果云端 accounts 为空，
+     * 自动用最近一次非空备份回填，而不是继续把空根当成新世界。
+     */
+    private static final String GUARD_PREFS = "yumi_cloud_guard";
+    private static final String GUARD_KEY_LAST_ROOT = "last_good_root";
+    private static final String GUARD_FILE = "cloud_root_backup.json";
+    private static Context guardContext;
+
+    public static final String OK = "ok";
+    public static final String NO_ACCOUNT = "no_account";
+    public static final String BAD_PASSWORD = "bad_password";
+    public static final String EXISTS = "exists";
+    public static final String NETWORK = "network";
+    public static final String CORRUPT = "corrupt";
+    public static final String PHONE_TAKEN = "phone_taken";
+    public static final String INVALID_PHONE = "invalid_phone";
+    public static final String DEVICE_UNKNOWN = "device_unknown";
+
+    public static class Result {
+        public String status = NETWORK;
+        public String message = "";
+        public JSONObject account;
+        public String id = "";
+        public String nick = "";
+        public String phoneMask = "";
+        public boolean deviceOk = false;
+        public boolean isOk() { return OK.equals(status); }
+    }
+
+    private static final String CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    private CloudAccount() {
+    }
+
+    /** v387：由 MainActivity / AccountCenterActivity 在启动时注入 ApplicationContext。 */
+    public static void attach(Context ctx) {
+        if (ctx == null) return;
+        try { guardContext = ctx.getApplicationContext(); } catch (Throwable ignored) { }
+    }
+
+    private static boolean hasAccounts(JSONObject root) {
+        if (root == null) return false;
+        JSONObject a = root.optJSONObject("accounts");
+        return a != null && a.length() > 0;
+    }
+
+    /** 最近一次包含真实账号的完整 root；SharedPreferences 为主，文件为辅。 */
+    private static JSONObject loadLocalBackup() {
+        Context ctx = guardContext;
+        if (ctx == null) return null;
+        String raw = null;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE);
+            raw = sp.getString(GUARD_KEY_LAST_ROOT, null);
+        } catch (Throwable ignored) { }
+        JSONObject obj = parseRoot(raw);
+        if (hasAccounts(obj)) return obj;
+        for (File f : backupFiles(ctx)) {
+            try {
+                if (!f.isFile() || f.length() <= 0) continue;
+                FileInputStream in = new FileInputStream(f);
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) bos.write(buf, 0, n);
+                in.close();
+                obj = parseRoot(new String(bos.toByteArray(), "UTF-8"));
+                if (hasAccounts(obj)) return obj;
+            } catch (Throwable ignored) { }
+        }
+        return null;
+    }
+
+    private static JSONObject parseRoot(String raw) {
+        if (raw == null || raw.length() == 0) return null;
+        try { return extractObject(raw); } catch (Throwable ignored) { return null; }
+    }
+
+    private static File[] backupFiles(Context ctx) {
+        File app = new File(ctx.getFilesDir(), GUARD_FILE);
+        File ext = null;
+        try {
+            File base = Environment.getExternalStorageDirectory();
+            if (base != null) ext = new File(new File(base, "YUMI"), GUARD_FILE);
+        } catch (Throwable ignored) { }
+        return ext == null ? new File[]{app} : new File[]{app, ext};
+    }
+
+    /** v428：账号桶只保留 accounts/phones/deviceCodes，剥离历史误写的主题目录字段。 */
+    private static void stripAccountExtras(JSONObject root) {
+        if (root == null) return;
+        root.remove("items");
+        root.remove("name");
+        root.remove("updated");
+    }
+
+    /** 只保存“有账号”的 root；账号被清空的坏状态永远不能覆盖好备份。 */
+    private static void saveLocalBackup(JSONObject root) {
+        Context ctx = guardContext;
+        if (ctx == null || !hasAccounts(root)) return;
+        // v428：账号桶只存账号/手机号映射/设备码；主题目录已独立到 daebeac，
+        // 旧版本错误把 items/name/updated 写进账号桶，导致 root 接近免费桶上限、同步 PUT 失败。
+        stripAccountExtras(root);
+        String raw = root.toString();
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE);
+            sp.edit().putString(GUARD_KEY_LAST_ROOT, raw).commit();
+        } catch (Throwable ignored) { }
+        for (File f : backupFiles(ctx)) {
+            File tmp = null;
+            FileOutputStream out = null;
+            try {
+                File parent = f.getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+                tmp = new File(f.getPath() + ".tmp");
+                out = new FileOutputStream(tmp);
+                out.write(raw.getBytes("UTF-8"));
+                out.flush();
+                out.close();
+                out = null;
+                if (!tmp.renameTo(f)) {
+                    // 某些车机外置路径不支持 rename；直接覆盖写一次。
+                    FileOutputStream direct = new FileOutputStream(f);
+                    direct.write(raw.getBytes("UTF-8"));
+                    direct.flush();
+                    direct.close();
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                try { if (out != null) out.close(); } catch (Throwable ignored) { }
+                try { if (tmp != null && tmp.exists()) tmp.delete(); } catch (Throwable ignored) { }
+            }
+        }
+    }
+
+    /** 把 backup 里 root[dstKey] 缺失的子键补进 root；两边都有则保留 root 当前值。 */
+    private static void mergeMissing(JSONObject root, JSONObject backup, String key) {
+        JSONObject dst = root.optJSONObject(key);
+        JSONObject src = backup.optJSONObject(key);
+        if (src == null) return;
+        if (dst == null) {
+            try { root.put(key, new JSONObject(src.toString())); } catch (Exception ignored) { }
+            return;
+        }
+        Iterator<String> keys = src.keys();
+        while (keys.hasNext()) {
+            String k = keys.next();
+            if (!dst.has(k)) {
+                try { dst.put(k, src.opt(k)); } catch (Exception ignored) { }
+            }
+        }
+    }
+
+    /**
+     * 写前护栏：accounts 为空时先用本地备份恢复；备份也空则拒绝写入。
+     * 这是 v387 最关键的一条——register/login/push 任何路径都不可能把空账号表发上去。
+     */
+    private static JSONObject guardRootForWrite(JSONObject root) throws Exception {
+        stripAccountExtras(root);
+        if (hasAccounts(root)) {
+            // 即使不是空表，也要防止“新表只剩一个账号”把旧账号挤掉：
+            // 以本机最近一次好备份为底，把缺失的账号/手机号映射/设备码补回去。
+            JSONObject backup = loadLocalBackup();
+            if (hasAccounts(backup)) {
+                JSONObject dst = root.optJSONObject("accounts");
+                JSONObject src = backup.optJSONObject("accounts");
+                int restored = 0;
+                if (dst != null && src != null) {
+                    Iterator<String> keys = src.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        if (!dst.has(k)) {
+                            dst.put(k, src.opt(k));
+                            restored++;
+                        }
+                    }
+                }
+                if (restored > 0) {
+                    root.put("accounts", dst);
+                    YLog.log("cloud guard: 写回前补回 " + restored + " 个丢失账号");
+                }
+                // phones/deviceCodes 即使存在也要逐键补回，防止“新表只剩当前设备”
+                // 把旧手机的绑定挤掉。账号桶不再保存主题目录 items（v428 独立到 daebeac）。
+                mergeMissing(root, backup, "phones");
+                mergeMissing(root, backup, "deviceCodes");
+            }
+            stripAccountExtras(root);
+            return root;
+        }
+        JSONObject backup = loadLocalBackup();
+        if (!hasAccounts(backup)) {
+            throw new Exception("已阻止空账号表写入（本地也没有可用备份）");
+        }
+        JSONObject merged = new JSONObject(root == null ? "{}" : root.toString());
+        JSONObject accounts = backup.optJSONObject("accounts");
+        if (accounts == null) accounts = new JSONObject();
+        merged.put("accounts", accounts);
+        if (!merged.has("phones") && backup.has("phones"))
+            merged.put("phones", backup.opt("phones"));
+        if (!merged.has("deviceCodes") && backup.has("deviceCodes"))
+            merged.put("deviceCodes", backup.opt("deviceCodes"));
+        stripAccountExtras(merged);
+        YLog.log("cloud guard: 空账号表已用本地备份恢复（"
+                + accounts.length() + " 个账号）");
+        return merged;
+    }
+
+    /** 给已带 query 的 URL 追加缓存时间，避免 404 后又被 CDN 缓存。 */
+    private static String withTs(String url) {
+        return url + (url.indexOf('?') >= 0 ? "&t=" : "?t=") + System.currentTimeMillis();
+    }
+
+    /** v434：从 Pages Worker 的 MIYO 帖里解码加密账号 root。 */
+    private static JSONObject readViaMiyo() throws Exception {
+        String raw = Http.getString(withTs(MIYO_READ_URL));
+        JSONObject feedRoot = new JSONObject(raw);
+        JSONArray feed = feedRoot.optJSONArray("feed");
+        if (feed == null) throw new Exception("miyo feed missing");
+        // v436：不再只赌最新一条。上传超时可能留下半截/损坏的帖，
+        // 依次回退到更旧的备份，避免一次坏帖就让整个云同步失败。
+        long beforeTs = Long.MAX_VALUE;
+        Exception last = null;
+        for (int attempt = 0; attempt < feed.length(); attempt++) {
+            String bestImage = null;
+            long bestTs = -1;
+            for (int i = 0; i < feed.length(); i++) {
+                JSONObject post = feed.optJSONObject(i);
+                if (post == null || !MIYO_UID.equals(post.optString("uid"))) continue;
+                String image = post.optString("image", "");
+                if (!image.startsWith(MIYO_IMAGE_PREFIX)) continue;
+                long ts = post.optLong("ts", 0);
+                if (ts >= beforeTs) continue;
+                if (ts > bestTs) { bestTs = ts; bestImage = image; }
+            }
+            if (bestImage == null) break;
+            try {
+                String svgB64 = bestImage.substring(MIYO_IMAGE_PREFIX.length());
+                String svg = new String(Base64.decode(svgB64, Base64.NO_WRAP), "UTF-8");
+                int start = svg.indexOf("<!--");
+                int end = svg.indexOf("-->", start + 4);
+                if (start < 0 || end < 0) throw new Exception("miyo svg payload missing");
+                String payload = svg.substring(start + 4, end)
+                        .replace("\n", "").replace("\r", "").trim();
+                JSONObject root = extractObject(new String(
+                        Base64.decode(payload, Base64.NO_WRAP), "UTF-8"));
+                if (root != null && hasAccounts(root)) return root;
+                last = new Exception("miyo root bad json");
+            } catch (Exception e) {
+                last = e;
+            }
+            beforeTs = bestTs;
+        }
+        throw last != null ? last : new Exception("miyo 云备份帖不存在");
+    }
+
+    private static String miyoPostId() {
+        Context ctx = guardContext;
+        if (ctx == null) return null;
+        try {
+            return ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE)
+                    .getString(GUARD_KEY_MIYO_POST, null);
+        } catch (Throwable ignored) { return null; }
+    }
+
+    private static void saveMiyoPostId(String id) {
+        Context ctx = guardContext;
+        if (ctx == null || id == null || id.length() == 0) return;
+        try {
+            ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE)
+                    .edit().putString(GUARD_KEY_MIYO_POST, id).commit();
+        } catch (Throwable ignored) { }
+    }
+
+    private static void deleteOldMiyoPost(String oldId) {
+        if (oldId == null || oldId.length() == 0) return;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("uid", MIYO_UID);
+            body.put("id", oldId);
+            Http.postJson(MIYO_DELETE_URL, body.toString());
+        } catch (Throwable ignored) { }
+    }
+
+    /** v434：把 root 塞进 1×1 透明 SVG 注释再发 MIYO 帖；只保留最新一条。 */
+    private static void writeViaMiyo(JSONObject root) throws Exception {
+        String payload = Base64.encodeToString(root.toString().getBytes("UTF-8"), Base64.NO_WRAP);
+        String svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"><!--"
+                + payload + "--></svg>";
+        String data = MIYO_IMAGE_PREFIX
+                + Base64.encodeToString(svg.getBytes("UTF-8"), Base64.NO_WRAP);
+        JSONObject body = new JSONObject();
+        body.put("uid", MIYO_UID);
+        body.put("nick", "YUMI 云同步");
+        body.put("text", "系统云备份，请勿删除");
+        body.put("image", data);
+        body.put("emoji", "");
+        String resp = Http.postJson(MIYO_WRITE_URL, body.toString());
+        String newId = null;
+        try {
+            JSONObject post = new JSONObject(resp).optJSONObject("post");
+            if (post != null) newId = post.optString("id", "");
+        } catch (Throwable ignored) { }
+        String oldId = miyoPostId();
+        if (newId != null && newId.length() > 0) saveMiyoPostId(newId);
+        // 不能只删 SharedPreferences 里记住的上一条：上传超时/重复登录会留下多条
+        // 400KB 的云备份帖，把 MIYO bootstrap 撑到几 MB。首次升级扫一遍全部旧帖，
+        // 之后每次只删上一条，避免每次同步都下载整份 feed。
+        if (!miyoSwept()) {
+            deleteOldMiyoPosts(newId);
+            markMiyoSwept();
+        } else if (oldId != null && !oldId.equals(newId)) {
+            deleteOldMiyoPost(oldId);
+        }
+    }
+
+    private static boolean miyoSwept() {
+        Context ctx = guardContext;
+        if (ctx == null) return true;
+        try {
+            return ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean("miyo_swept_v436", false);
+        } catch (Throwable t) { return true; }
+    }
+
+    private static void markMiyoSwept() {
+        Context ctx = guardContext;
+        if (ctx == null) return;
+        try {
+            ctx.getSharedPreferences(GUARD_PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean("miyo_swept_v436", true).apply();
+        } catch (Throwable ignored) { }
+    }
+
+    /** v435：清掉所有非最新的云备份帖，只保留刚写入的 keepId。 */
+    private static void deleteOldMiyoPosts(String keepId) {
+        if (keepId == null || keepId.length() == 0) return;
+        try {
+            String raw = Http.getString(withTs(MIYO_READ_URL));
+            JSONArray feed = new JSONObject(raw).optJSONArray("feed");
+            if (feed == null) return;
+            for (int i = 0; i < feed.length(); i++) {
+                JSONObject post = feed.optJSONObject(i);
+                if (post == null || !MIYO_UID.equals(post.optString("uid", ""))) continue;
+                String id = post.optString("id", "");
+                if (id.length() == 0 || id.equals(keepId)) continue;
+                deleteOldMiyoPost(id);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** 读取桶 root；优先 Pages MIYO，旧 pandakit/Extendsclass 入口只作兜底。 */
+    private static JSONObject readRoot() throws Exception {
+        Exception httpError = null;
+        JSONObject root = null;
+        try {
+            root = readViaMiyo();
+        } catch (Exception e) {
+            httpError = e;
+            YLog.log("cloud miyo read failed: " + e.getClass().getSimpleName());
+        }
+        if (root == null) {
+            try {
+                String raw = Http.getString(withTs(READ_URL));
+                root = extractObject(raw);
+                if (root == null) httpError = new Exception("bad json root");
+            } catch (Exception e) {
+                if (httpError == null) httpError = e;
+                YLog.log("cloud https json read failed: " + e.getClass().getSimpleName());
+            }
+        }
+        if (root == null) {
+            try {
+                String raw = Http.getString(withTs(READ_URL_ALT));
+                root = extractObject(raw);
+            } catch (Exception e) {
+                if (httpError == null) httpError = e;
+                YLog.log("cloud api read failed: " + e.getClass().getSimpleName());
+            }
+        }
+        if (root == null) {
+            try {
+                String raw = Http.getString(withTs(READ_URL_HTTP));
+                root = extractObject(raw);
+            } catch (Exception e) {
+                if (httpError == null) httpError = e;
+                YLog.log("cloud http read failed: " + e.getClass().getSimpleName());
+            }
+        }
+        if (root == null && hasAccounts(loadLocalBackup())) {
+            root = loadLocalBackup();
+            try {
+                writeRoot(root);
+                YLog.log("cloud miyo 无备份帖，已用本机账号重建");
+            } catch (Throwable t) {
+                YLog.log("cloud miyo 重建失败 " + t.getClass().getSimpleName());
+            }
+        }
+        if (root == null) throw httpError != null ? httpError : new Exception("cloud read failed");
+        if (hasAccounts(root)) {
+            // v387：先用“上一次好备份”补齐缺失账号再落新备份。
+            // 顺序不能反：如果云端被改成“只剩一个账号”，先 saveLocalBackup(root)
+            // 会把本机完整备份覆盖成残缺版本，用户原账号就真的找不回来了。
+            try {
+                root = guardRootForWrite(root);
+            } catch (Throwable t) {
+                YLog.log("cloud guard read merge skipped: " + t.getClass().getSimpleName());
+            }
+            stripAccountExtras(root);
+            saveLocalBackup(root);
+            return root;
+        }
+
+        // v387：云端读到空账号表（被外部 PUT {} 或误写）时，先用本机最近一次
+        // 非空备份回填云端；回填失败也把备份返回给业务层，至少还能登录/找回。
+        JSONObject backup = loadLocalBackup();
+        if (hasAccounts(backup)) {
+            JSONObject repaired = guardRootForWrite(root);
+            try {
+                writeRoot(repaired);
+                YLog.log("cloud guard: 云端空账号表已自动回填 " + backup.optJSONObject("accounts").length() + " 个账号");
+            } catch (Exception e) {
+                YLog.log("cloud guard: 自动回填失败 " + e.getClass().getSimpleName());
+            }
+            return repaired;
+        }
+        return root;
+    }
+
+    /** 写回云端；优先 HTTPS JSON，失败再切 API，HTTP 只作最后兜底。云快照本身已用密码派生的 AES 加密。 */
+    private static void writeRoot(JSONObject root) throws Exception {
+        JSONObject safe = guardRootForWrite(root);
+        saveLocalBackup(safe);
+        Exception httpError = null;
+        try {
+            writeViaMiyo(safe);
+            saveLocalBackup(safe);
+            return;
+        } catch (Exception e) {
+            httpError = e;
+            YLog.log("cloud miyo write failed: " + e.getClass().getSimpleName());
+        }
+        try {
+            Http.putJson(WRITE_URL, safe.toString());
+            saveLocalBackup(safe);
+            return;
+        } catch (Exception e) {
+            if (httpError == null) httpError = e;
+            YLog.log("cloud https json write failed: " + e.getClass().getSimpleName());
+        }
+        try {
+            Http.putJson(READ_URL_ALT, safe.toString());
+            saveLocalBackup(safe);
+            return;
+        } catch (Exception e) {
+            if (httpError == null) httpError = e;
+            YLog.log("cloud api write failed: " + e.getClass().getSimpleName());
+        }
+        try {
+            Http.putJson(WRITE_URL_HTTP, safe.toString());
+            saveLocalBackup(safe);
+            return;
+        } catch (Exception e) {
+            if (httpError == null) httpError = e;
+            YLog.log("cloud http write failed: " + e.getClass().getSimpleName());
+        }
+        if (httpError != null) throw httpError;
+    }
+
+    private static JSONObject extractObject(String raw) {
+        if (raw == null) return null;
+        int start = raw.indexOf('{');
+        if (start < 0) return null;
+        int depth = 0;
+        boolean inStr = false, esc = false;
+        for (int i = start; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (inStr) {
+                if (esc) esc = false;
+                else if (c == '\\') esc = true;
+                else if (c == '"') inStr = false;
+            } else {
+                if (c == '"') inStr = true;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        try { return new JSONObject(raw.substring(start, i + 1)); }
+                        catch (Exception e) { return null; }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JSONObject accounts(JSONObject root) {
+        JSONObject a = root.optJSONObject("accounts");
+        if (a == null) {
+            a = new JSONObject();
+            try { root.put("accounts", a); } catch (Exception e) { }
+        }
+        return a;
+    }
+
+    /** ID 统一去空格；账号 key 仍用哈希，桶里不直接暴露“哪个 ID 一定存在”。 */
+    private static String key(String id) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] d = md.digest(("yumi-account-id:" + id.trim()).getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : d) sb.append(String.format("%02x", b & 0xFF));
+        return sb.toString();
+    }
+
+    /** 生成唯一的 8 位数字 ID；昵称不参与唯一性判断，重名完全允许。 */
+    private static String newId(JSONObject all) throws Exception {
+        SecureRandom rnd = new SecureRandom();
+        for (int i = 0; i < 200; i++) {
+            int n = 10000000 + rnd.nextInt(90000000);
+            String id = String.valueOf(n);
+            if (!all.has(key(id))) return id;
+        }
+        // 极端冲突兜底：用时间戳后 8 位，再查一次
+        String id = String.valueOf(System.currentTimeMillis());
+        id = id.substring(Math.max(0, id.length() - 8));
+        while (all.has(key(id))) {
+            id = String.valueOf(Long.parseLong(id) + 1);
+            if (id.length() > 8) id = id.substring(id.length() - 8);
+        }
+        return id;
+    }
+
+    /** 48 字节：前 32 字节 AES-256，后 16 字节 HMAC。 */
+    private static byte[] derive(String pwd, String saltB64) throws Exception {
+        byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
+        PBEKeySpec spec = new PBEKeySpec(pwd.toCharArray(), salt, 4096, 384);
+        SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1");
+        return f.generateSecret(spec).getEncoded();
+    }
+
+    private static String hash(String pwd, String saltB64) throws Exception {
+        byte[] salt = Base64.decode(saltB64, Base64.NO_WRAP);
+        PBEKeySpec spec = new PBEKeySpec(pwd.toCharArray(), salt, 4096, 160);
+        SecretKeyFactory f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1");
+        byte[] out = f.generateSecret(spec).getEncoded();
+        return Base64.encodeToString(out, Base64.NO_WRAP);
+    }
+
+    private static String newSalt() {
+        byte[] s = new byte[16];
+        new SecureRandom().nextBytes(s);
+        return Base64.encodeToString(s, Base64.NO_WRAP);
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = new byte[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    /** 加密快照；返回值里的字段会替换账号中的明文快照。 */
+    private static void seal(JSONObject account, JSONObject snapshot,
+                             String pwd, String salt) throws Exception {
+        byte[] key = derive(pwd, salt);
+        byte[] iv = new byte[16];
+        new SecureRandom().nextBytes(iv);
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.ENCRYPT_MODE,
+                new SecretKeySpec(key, 0, 32, "AES"), new IvParameterSpec(iv));
+        byte[] cipherText = cipher.doFinal(snapshot.toString().getBytes("UTF-8"));
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, 32, 16, "HmacSHA256"));
+        byte[] sig = mac.doFinal(concat(iv, cipherText));
+        account.put("enc", 1);
+        account.put("iv", Base64.encodeToString(iv, Base64.NO_WRAP));
+        account.put("payload", Base64.encodeToString(cipherText, Base64.NO_WRAP));
+        account.put("sig", Base64.encodeToString(sig, Base64.NO_WRAP));
+        // 新格式不保留明文收藏/歌单/昵称
+        account.remove("fav");
+        account.remove("playlists");
+        account.remove("nick");
+        account.remove("avatar");
+    }
+
+    /** 解密并校验 HMAC；旧版明文账号直接返回原对象。 */
+    private static JSONObject open(JSONObject account, String pwd) throws Exception {
+        if (account == null) return null;
+        if (account.optInt("enc", 0) != 1) return account;
+        String salt = account.optString("salt", "");
+        byte[] key = derive(pwd, salt);
+        byte[] iv = Base64.decode(account.optString("iv", ""), Base64.NO_WRAP);
+        byte[] cipherText = Base64.decode(account.optString("payload", ""), Base64.NO_WRAP);
+        byte[] expected = Base64.decode(account.optString("sig", ""), Base64.NO_WRAP);
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(key, 32, 16, "HmacSHA256"));
+        byte[] actual = mac.doFinal(concat(iv, cipherText));
+        if (!MessageDigest.isEqual(expected, actual)) return null;
+        Cipher cipher = Cipher.getInstance("AES/CBC/PKCS5Padding");
+        cipher.init(Cipher.DECRYPT_MODE,
+                new SecretKeySpec(key, 0, 32, "AES"), new IvParameterSpec(iv));
+        byte[] plain = cipher.doFinal(cipherText);
+        return new JSONObject(new String(plain, "UTF-8"));
+    }
+
+    /** 在 accounts 里按 id 字段兜底查找，兼容 key 规则调整过的数据。 */
+    private static JSONObject findAccount(JSONObject all, String id) throws Exception {
+        JSONObject a = all.optJSONObject(key(id));
+        if (a != null) return a;
+        Iterator<String> it = all.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            JSONObject x = all.optJSONObject(k);
+            if (x != null && id.equals(x.optString("id", ""))) return x;
+        }
+        return null;
+    }
+
+    /** 设备指纹只用于“登录过的设备可找回”，不参与密码派生；ANDROID_ID 取不到时用本机随机值。 */
+    public static String deviceKey(Context ctx) {
+        try {
+            String aid = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (aid == null || aid.length() == 0 || "9774d56d682e549c".equals(aid)) {
+                SharedPreferences sp = ctx.getSharedPreferences("yumi_device", Context.MODE_PRIVATE);
+                aid = sp.getString("id", "");
+                if (aid.length() == 0) {
+                    aid = randomHex(16);
+                    sp.edit().putString("id", aid).apply();
+                }
+            }
+            return sha256Hex("yumi-device:" + aid + "|" + ctx.getPackageName());
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** v358：本机识别码。由设备指纹派生 8 位无歧义字母数字，和账号 ID 完全分开。 */
+    public static String deviceRecoveryCode(Context ctx) {
+        String dk = deviceKey(ctx);
+        if (dk == null || dk.length() == 0) return "";
+        try {
+            String h = sha256Hex("yumi-recover:" + dk);
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < 8; i++) {
+                int v = Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
+                sb.append(CODE_ALPHABET.charAt(v % CODE_ALPHABET.length()));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    public static String normalizeDeviceCode(String raw) {
+        if (raw == null) return "";
+        String s = raw.toUpperCase(java.util.Locale.US)
+                .replace("-", "").replace(" ", "").trim();
+        return s.matches("[ABCDEFGHJKLMNPQRSTUVWXYZ2-9]{8}") ? s : "";
+    }
+
+    public static String formatDeviceCode(String code) {
+        String n = normalizeDeviceCode(code);
+        if (n.length() != 8) return code == null ? "" : code;
+        return n.substring(0, 4) + "-" + n.substring(4);
+    }
+
+    private static void bindDeviceCode(JSONObject root, String code, String dk, String uid) throws Exception {
+        String c = normalizeDeviceCode(code);
+        if (c.length() == 0 || dk == null || dk.length() == 0 || uid == null || uid.length() == 0) return;
+        JSONObject map = root.optJSONObject("deviceCodes");
+        if (map == null) map = new JSONObject();
+        JSONObject e = map.optJSONObject(c);
+        if (e == null) e = new JSONObject();
+        String owner = e.optString("key", "");
+        if (owner.length() > 0 && !owner.equals(dk)) return; // 识别码碰撞，绝不串设备
+        e.put("key", dk);
+        e.put("account", uid);
+        JSONArray old = e.optJSONArray("accounts");
+        JSONArray out = new JSONArray();
+        out.put(uid);
+        if (old != null) {
+            for (int i = 0; i < old.length(); i++) {
+                String x = old.optString(i, "");
+                if (x.length() > 0 && !x.equals(uid)) out.put(x);
+                if (out.length() >= 8) break;
+            }
+        }
+        e.put("accounts", out);
+        e.put("updated", System.currentTimeMillis());
+        map.put(c, e);
+        root.put("deviceCodes", map);
+    }
+
+    /** 当前设备登录后，把本机识别码和账号 ID 绑定到公开桶，供“识别码找回 ID”。 */
+    public static Result bindCurrentDeviceCode(Context ctx) {
+        Result r = new Result();
+        try {
+            String uid = ctx.getSharedPreferences("yumi_account", Context.MODE_PRIVATE)
+                    .getString("user", "");
+            if (!uid.matches("\\d{8}")) {
+                r.status = NO_ACCOUNT;
+                r.message = "本机还没有登录云账号";
+                return r;
+            }
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "云账号不存在";
+                return r;
+            }
+            String dk = deviceKey(ctx);
+            bindDeviceCode(root, deviceRecoveryCode(ctx), dk, uid);
+            touchDevice(a, dk);
+            all.put(key(uid), a);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = uid;
+            r.deviceOk = true;
+            r.message = "识别码已绑定本机账号";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** v358：根据本机/任一设备的识别码查找它登录过的账号 ID，不要求输入密码。 */
+    public static Result findAccountByDeviceCode(Context ctx, String rawCode) {
+        Result r = new Result();
+        try {
+            String code = normalizeDeviceCode(rawCode);
+            if (code.length() == 0) {
+                r.status = NO_ACCOUNT;
+                r.message = "识别码格式不对，应为 8 位字母数字";
+                return r;
+            }
+            // 如果输入的就是本机识别码，先确保当前登录账号已经绑定，旧账号也能被查到。
+            if (code.equals(deviceRecoveryCode(ctx))) {
+                try { bindCurrentDeviceCode(ctx); } catch (Throwable ignored) { }
+            }
+            JSONObject root = readRoot();
+            JSONObject map = root.optJSONObject("deviceCodes");
+            JSONObject e = map == null ? null : map.optJSONObject(code);
+            if (e == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "这个识别码还没有关联账号，请先用该设备登录一次";
+                return r;
+            }
+            String uid = e.optString("account", "");
+            if (uid.length() != 8) {
+                JSONArray list = e.optJSONArray("accounts");
+                uid = list == null || list.length() == 0 ? "" : list.optString(0, "");
+            }
+            JSONObject a = findAccount(accounts(root), uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "识别码对应的云账号不存在";
+                return r;
+            }
+            String dk = deviceKey(ctx);
+            r.status = OK;
+            r.id = uid;
+            r.nick = a.optString("nickPub", "");
+            r.phoneMask = a.optString("phoneMask", "");
+            r.deviceOk = (dk.length() > 0 && dk.equals(e.optString("key", "")))
+                    || deviceKnown(ctx, a, uid);
+            r.message = r.deviceOk
+                    ? "已找到账号，本机登录过该账号，可以找回"
+                    : "已找到账号，但本机没有登录过，不能找回";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    private static String randomHex(int bytes) {
+        try {
+            byte[] b = new byte[bytes];
+            new SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x & 0xFF));
+            return sb.toString();
+        } catch (Throwable t) {
+            return String.valueOf(System.currentTimeMillis());
+        }
+    }
+
+    private static String sha256Hex(String text) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] d = md.digest(text.getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : d) sb.append(String.format("%02x", b & 0xFF));
+        return sb.toString();
+    }
+
+    /** 登录/注册成功时把本机指纹写进账号；同一个账号最多保留 24 台设备。 */
+    private static void touchDevice(JSONObject a, String dk) throws Exception {
+        if (dk == null || dk.length() == 0) return;
+        JSONArray old = a.optJSONArray("devices");
+        JSONArray out = new JSONArray();
+        if (old != null) {
+            for (int i = 0; i < old.length(); i++) {
+                String x = old.optString(i, "");
+                if (x.length() > 0 && !x.equals(dk)) out.put(x);
+                if (out.length() >= 23) break;
+            }
+        }
+        out.put(dk);
+        a.put("devices", out);
+    }
+
+    private static boolean deviceAllowed(JSONObject a, String dk) {
+        if (dk == null || dk.length() == 0) return false;
+        JSONArray ds = a == null ? null : a.optJSONArray("devices");
+        if (ds == null) return false;
+        for (int i = 0; i < ds.length(); i++) {
+            if (dk.equals(ds.optString(i, ""))) return true;
+        }
+        return false;
+    }
+
+    /** v357：旧账号没有 devices 字段时，本机保留的 user 记录同样算“登录过”。 */
+    private static boolean deviceKnown(Context ctx, JSONObject a, String uid) {
+        if (deviceAllowed(a, deviceKey(ctx))) return true;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("yumi_account", Context.MODE_PRIVATE);
+            return uid.equals(sp.getString("user", ""));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 手机号只存规范化数字；查询索引用 SHA-256，不在公开桶里放明文号码。 */
+    public static String normalizePhone(String raw) {
+        if (raw == null) return "";
+        String p = raw.replace(" ", "").replace("-", "").trim();
+        if (p.startsWith("+86")) p = p.substring(3);
+        if (p.startsWith("86") && p.length() == 13) p = p.substring(2);
+        return p.matches("\\d{11}") ? p : "";
+    }
+
+    private static String phoneKey(String phone) throws Exception {
+        return sha256Hex("yumi-phone:" + phone);
+    }
+
+    public static String maskPhone(String phone) {
+        String p = normalizePhone(phone);
+        if (p.length() != 11) return "";
+        return p.substring(0, 3) + "****" + p.substring(7);
+    }
+
+    private static String findPhoneAccountId(JSONObject root, String phone) throws Exception {
+        JSONObject phones = root.optJSONObject("phones");
+        if (phones == null) return "";
+        return phones.optString(phoneKey(normalizePhone(phone)), "");
+    }
+
+    /** 本机快照：收藏 / 歌单（名称、歌曲、封面）/ 最近播放 / 昵称头像。 */
+    public static JSONObject localSnapshot(Context ctx, String user) {
+        JSONObject o = new JSONObject();
+        try {
+            SharedPreferences fav = ctx.getSharedPreferences("yumi_favs", Context.MODE_PRIVATE);
+            SharedPreferences rec = ctx.getSharedPreferences("yumi_recent", Context.MODE_PRIVATE);
+            SharedPreferences acct = ctx.getSharedPreferences("yumi_acct_" + user, Context.MODE_PRIVATE);
+            o.put("fav", fav.getString("list", ""));
+            o.put("recent", rec.getString("list", ""));
+            o.put("favDeleted", new FavoritesStore(ctx).deletedJson());
+
+            PlaylistStore ps = new PlaylistStore(ctx);
+            List<String> names = ps.names();
+            StringBuilder sb = new StringBuilder();
+            JSONObject plData = new JSONObject();
+            JSONObject plCovers = new JSONObject();
+            for (String name : names) {
+                if (name == null || name.length() == 0) continue;
+                if (sb.length() > 0) sb.append('\u0001');
+                sb.append(name);
+                JSONArray songs = songsToJson(ps.songsOf(name));
+                plData.put(name, songs);
+                String cover = ps.coverOf(name);
+                if (cover != null && cover.length() > 0) plCovers.put(name, cover);
+            }
+            o.put("playlists", sb.toString());
+            o.put("plData", plData.toString());
+            o.put("plCovers", plCovers.toString());
+
+            o.put("nick", acct.getString("nick", user));
+            o.put("avatar", acct.getString("avatar", ""));
+            o.put("phone", acct.getString("phone", ""));
+            o.put("bio", acct.getString("bio", ""));
+            o.put("region", acct.getString("region", ""));
+            o.put("prefs", acct.getString("prefs", ""));
+            o.put("plDeleted", new PlaylistStore(ctx).deletedString());
+            o.put("updated", System.currentTimeMillis());
+        } catch (Exception e) {
+        }
+        return o;
+    }
+
+    /**
+     * v357：找回专用快照。当前登录的就是该账号时用本机全局收藏；否则读该账号上次
+     * 落盘的 yumi_acct_<id>，避免把另一个账号的收藏写进被找回账号。
+     */
+    public static JSONObject accountSnapshot(Context ctx, String user) {
+        JSONObject o = new JSONObject();
+        try {
+            SharedPreferences account = ctx.getSharedPreferences("yumi_account", Context.MODE_PRIVATE);
+            String current = account.getString("user", "");
+            SharedPreferences acct = ctx.getSharedPreferences("yumi_acct_" + user, Context.MODE_PRIVATE);
+            String fav;
+            String pl;
+            String recent;
+            if (user != null && user.equals(current)) {
+                // 当前账号直接用完整本机快照，包含歌单歌曲/封面，找回密码不会丢歌单内容。
+                JSONObject full = localSnapshot(ctx, user);
+                if (full.length() > 0) {
+                    full.put("nick", acct.getString("nick", user));
+                    return full;
+                }
+                fav = ctx.getSharedPreferences("yumi_favs", Context.MODE_PRIVATE).getString("list", "");
+                pl = new PlaylistStore(ctx).namesString();
+                recent = ctx.getSharedPreferences("yumi_recent", Context.MODE_PRIVATE).getString("list", "");
+            } else {
+                if (!acct.contains("nick") && !acct.contains("fav")
+                        && !acct.contains("playlists") && !acct.contains("phone")
+                        && !acct.contains("avatar")) {
+                    return new JSONObject();
+                }
+                fav = acct.getString("fav", "");
+                pl = acct.getString("playlists", "");
+                recent = acct.getString("recent", "");
+            }
+            o.put("fav", fav);
+            o.put("playlists", pl);
+            o.put("recent", recent);
+            o.put("plData", "{}");
+            o.put("plCovers", "{}");
+            o.put("nick", acct.getString("nick", ""));
+            o.put("avatar", acct.getString("avatar", ""));
+            o.put("phone", acct.getString("phone", ""));
+            o.put("updated", System.currentTimeMillis());
+        } catch (Exception e) {
+        }
+        return o;
+    }
+
+    /** 歌单三件套的签名：名称 + 歌曲 + 封面，任何一项变化都算本机改动。 */
+    public static String playlistSignature(String names, String data, String covers) {
+        return normalizeText(names) + "\u0002" + normalizePlData(data) + "\u0002"
+                + normalizePlCovers(covers);
+    }
+
+    public static String playlistSignature(JSONObject o) {
+        if (o == null) return playlistSignature("", "", "");
+        return playlistSignature(o.optString("playlists", ""),
+                o.optString("plData", ""), o.optString("plCovers", ""));
+    }
+
+    private static String normalizeText(String s) {
+        return s == null ? "" : s;
+    }
+
+    private static String normalizePlData(String s) {
+        return s == null || s.trim().length() == 0 ? "{}" : s;
+    }
+
+    private static String normalizePlCovers(String s) {
+        return s == null || s.trim().length() == 0 ? "{}" : s;
+    }
+
+    private static JSONArray songsToJson(List<Song> list) {
+        JSONArray arr = new JSONArray();
+        if (list == null) return arr;
+        try {
+            for (Song s : list) {
+                if (s == null) continue;
+                JSONObject o = new JSONObject();
+                o.put("id", s.id);
+                o.put("name", s.name == null ? "" : s.name);
+                o.put("artist", s.artist == null ? "" : s.artist);
+                o.put("album", s.album == null ? "" : s.album);
+                o.put("picUrl", s.picUrl == null ? "" : s.picUrl);
+                o.put("dt", s.durationMs);
+                o.put("local", s.localPath == null ? "" : s.localPath);
+                o.put("force", s.forceUnlock);
+                arr.put(o);
+            }
+        } catch (Exception e) {
+        }
+        return arr;
+    }
+
+    private static JSONObject parseObject(String raw) {
+        if (raw == null || raw.trim().length() == 0) return new JSONObject();
+        try {
+            JSONObject o = new JSONObject(raw);
+            return o == null ? new JSONObject() : o;
+        } catch (Throwable t) {
+            return new JSONObject();
+        }
+    }
+
+    private static JSONArray parseArray(String raw) {
+        if (raw == null || raw.trim().length() == 0) return new JSONArray();
+        try {
+            JSONArray a = new JSONArray(raw);
+            return a == null ? new JSONArray() : a;
+        } catch (Throwable t) {
+            return new JSONArray();
+        }
+    }
+
+    /**
+     * v373：登录/首次升级时把本机和云端做一次并集迁移。
+     * 之后使用严格的“本机改动优先 / 云端改动拉取”策略，删除也能同步。
+     */
+    public static JSONObject mergeSnapshots(JSONObject local, JSONObject remote) {
+        JSONObject out = new JSONObject();
+        JSONObject l = local == null ? new JSONObject() : local;
+        JSONObject r = remote == null ? new JSONObject() : remote;
+        try {
+            Iterator<String> it = r.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                out.put(k, r.opt(k));
+            }
+            String deleted = mergeDeletedJson(l.optString("favDeleted", "[]"),
+                    r.optString("favDeleted", "[]"));
+            String fav = mergeFavJson(l.optString("fav", ""),
+                    r.optString("fav", ""), deleted);
+            deleted = pruneDeletedJson(deleted, fav);
+            out.put("favDeleted", deleted);
+            out.put("fav", fav);
+            // 云端最近播放顺序优先，本机独有的旧记录追加在后面。
+            out.put("recent", mergeRecentJson(r.optString("recent", ""),
+                    l.optString("recent", "")));
+            String plDeleted = mergeDeletedNames(l.optString("plDeleted", ""),
+                    r.optString("plDeleted", ""));
+            String names = mergeNames(l.optString("playlists", ""), r.optString("playlists", ""));
+            names = filterDeletedNames(names, plDeleted);
+            JSONObject plData = mergePlaylistData(l.optString("plData", ""),
+                    r.optString("plData", ""), names);
+            JSONObject plCovers = mergePlaylistCovers(l.optString("plCovers", ""),
+                    r.optString("plCovers", ""), names);
+            out.put("playlists", names);
+            out.put("plData", plData.toString());
+            out.put("plCovers", plCovers.toString());
+            out.put("plDeleted", plDeleted);
+
+            String rn = r.optString("nick", "");
+            String an = l.optString("nick", "");
+            out.put("nick", rn.length() > 0 ? rn : an);
+            String ra = r.optString("avatar", "");
+            out.put("avatar", ra.length() > 0 ? ra : l.optString("avatar", ""));
+            String rp = r.optString("phone", "");
+            out.put("phone", rp.length() > 0 ? rp : l.optString("phone", ""));
+            putProfileText(out, l, r, "bio");
+            putProfileText(out, l, r, "region");
+            putProfileText(out, l, r, "prefs");
+            out.put("updated", System.currentTimeMillis());
+        } catch (Throwable t) {
+        }
+        return out;
+    }
+
+    private static void putProfileText(JSONObject out, JSONObject local, JSONObject remote,
+                                       String key) {
+        String rv = remote.optString(key, "");
+        String lv = local.optString(key, "");
+        // 本机快照比云端新时以本机为准，否则云端优先；否则资料刚改完就被旧云端值覆盖。
+        boolean localNewer = local.optLong("updated", 0L) >= remote.optLong("updated", 0L);
+        String pick = localNewer ? (lv.length() > 0 ? lv : rv) : (rv.length() > 0 ? rv : lv);
+        try { out.put(key, pick); } catch (Throwable ignored) { }
+    }
+
+    private static String mergeDeletedNames(String local, String remote) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<String>();
+        String[] srcs = {local, remote};
+        for (String raw : srcs) {
+            if (raw == null || raw.length() == 0) continue;
+            for (String x : raw.split("\u0001")) if (x != null && x.trim().length() > 0) set.add(x.trim());
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String x : set) {
+            if (sb.length() > 0) sb.append('\u0001');
+            sb.append(x);
+        }
+        return sb.toString();
+    }
+
+    private static String filterDeletedNames(String names, String deleted) {
+        List<String> gone = splitNames(deleted);
+        String out = names == null ? "" : names;
+        for (String n : gone) {
+            if (n.length() == 0) continue;
+            out = ("\u0001" + out + "\u0001").replace("\u0001" + n + "\u0001", "\u0001");
+            if (out.startsWith("\u0001")) out = out.substring(1);
+            if (out.endsWith("\u0001")) out = out.substring(0, out.length() - 1);
+        }
+        return out;
+    }
+
+    private static JSONObject mergePlaylistData(String localRaw, String remoteRaw, String names) {
+        JSONObject out = new JSONObject();
+        JSONObject local = parseObject(localRaw);
+        JSONObject remote = parseObject(remoteRaw);
+        List<String> list = splitNames(names);
+        for (String name : list) {
+            JSONArray arr = new JSONArray();
+            HashSet<String> ids = new HashSet<String>();
+            JSONArray la = local.optJSONArray(name);
+            JSONArray ra = remote.optJSONArray(name);
+            appendSongs(arr, ids, la);
+            appendSongs(arr, ids, ra);
+            try { out.put(name, arr); } catch (Exception e) { }
+        }
+        return out;
+    }
+
+    private static void appendSongs(JSONArray out, HashSet<String> ids, JSONArray src) {
+        if (src == null) return;
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject o = src.optJSONObject(i);
+            if (o == null) continue;
+            long id = o.optLong("id");
+            String key = id != 0 ? ("i" + id) : ("n" + o.optString("name", "")
+                    + "|" + o.optString("artist", ""));
+            if (ids.contains(key)) continue;
+            ids.add(key);
+            out.put(o);
+        }
+    }
+
+    private static JSONObject mergePlaylistCovers(String localRaw, String remoteRaw,
+                                                  String names) {
+        JSONObject out = new JSONObject();
+        JSONObject local = parseObject(localRaw);
+        JSONObject remote = parseObject(remoteRaw);
+        for (String name : splitNames(names)) {
+            String lv = local.optString(name, "");
+            String rv = remote.optString(name, "");
+            String v = lv.length() > 0 ? lv : rv;
+            if (v.length() > 0) {
+                try { out.put(name, v); } catch (Exception e) { }
+            }
+        }
+        return out;
+    }
+
+    private static List<String> splitNames(String raw) {
+        List<String> out = new ArrayList<String>();
+        if (raw == null || raw.length() == 0) return out;
+        String[] arr = raw.split("\u0001");
+        for (String s : arr) {
+            if (s != null && s.length() > 0) out.add(s);
+        }
+        return out;
+    }
+
+    /**
+     * 把云端的歌单三件套完整落到本机：名称、歌曲、封面。
+     * 旧数据没有 plData 时只替换名称，避免把本机歌单歌曲误清空。
+     */
+    public static void applyPlaylistPayload(Context ctx, String names, String dataRaw,
+                                            String coversRaw) {
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences("yumi_playlists", Context.MODE_PRIVATE);
+            PlaylistStore ps = new PlaylistStore(ctx);
+            List<String> keep = splitNames(names);
+            List<String> gone = ps.deleted();
+            for (int i = keep.size() - 1; i >= 0; i--) {
+                if (gone.contains(keep.get(i))) keep.remove(i);
+            }
+            StringBuilder kb = new StringBuilder();
+            for (String n : keep) {
+                if (kb.length() > 0) kb.append('\u0001');
+                kb.append(n);
+            }
+            names = kb.toString();
+            HashSet<String> keys = new HashSet<String>(keep);
+            SharedPreferences.Editor ed = sp.edit();
+            Map<String, ?> all = sp.getAll();
+            for (String key : all.keySet()) {
+                if ("names".equals(key)) continue;
+                if (key.startsWith("songs_")) {
+                    String n = key.substring("songs_".length());
+                    if (!keys.contains(n)) ed.remove(key);
+                } else if (key.startsWith("cover_")) {
+                    String n = key.substring("cover_".length());
+                    if (!keys.contains(n)) ed.remove(key);
+                }
+            }
+            ed.putString("names", names == null ? "" : names);
+
+            boolean hasData = dataRaw != null && dataRaw.trim().length() > 0
+                    && dataRaw.trim().length() > 2;
+            if (hasData) {
+                JSONObject data = parseObject(dataRaw);
+                for (String name : keep) {
+                    JSONArray arr = data.optJSONArray(name);
+                    ed.putString("songs_" + name, arr == null ? "" : arr.toString());
+                }
+            }
+
+            boolean hasCovers = coversRaw != null && coversRaw.trim().length() > 0
+                    && coversRaw.trim().length() > 2;
+            if (hasCovers) {
+                JSONObject covers = parseObject(coversRaw);
+                for (String name : keep) {
+                    String cover = covers.optString(name, "");
+                    if (cover.length() > 0) ed.putString("cover_" + name, cover);
+                    else ed.remove("cover_" + name);
+                }
+            }
+            ed.apply();
+        } catch (Throwable t) {
+        }
+    }
+
+    /**
+     * 创建云账号：只校验昵称非空，不校验昵称重复；ID 由服务器端随机生成并保证唯一。
+     * 成功后 Result.id 即用户今后登录用的 8 位 ID。
+     */
+    public static Result register(Context ctx, String nick, String pwd, JSONObject snapshot) {
+        Result r = new Result();
+        try {
+            String n = nick == null ? "" : nick.trim();
+            if (n.length() == 0) {
+                r.status = NETWORK;
+                r.message = "请输入昵称";
+                return r;
+            }
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            String id = newId(all);
+            String salt = newSalt();
+            JSONObject a = new JSONObject();
+            a.put("id", id);
+            a.put("salt", salt);
+            a.put("pwd", hash(pwd, salt));
+            a.put("created", System.currentTimeMillis());
+            a.put("updated", System.currentTimeMillis());
+            a.put("nickPub", n);
+            touchDevice(a, deviceKey(ctx));
+            JSONObject snap = snapshot != null ? snapshot : new JSONObject();
+            snap.put("id", id);
+            snap.put("nick", n);
+            snap.put("updated", System.currentTimeMillis());
+            seal(a, snap, pwd, salt);
+            all.put(key(id), a);
+            bindDeviceCode(root, deviceRecoveryCode(ctx), deviceKey(ctx), id);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = id;
+            r.nick = n;
+            r.account = snap;
+            r.message = "云账号已创建，ID " + id;
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** 用 8 位 ID + 密码登录，返回解密后的云端快照；不覆盖本地，由调用方合并。 */
+    public static Result login(Context ctx, String idOrPhone, String pwd) {
+        Result r = new Result();
+        try {
+            String raw = idOrPhone == null ? "" : idOrPhone.trim();
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            String uid;
+            boolean byPhone = raw.matches("\\d{11}");
+            if (byPhone) {
+                uid = findPhoneAccountId(root, raw);
+                if (uid.length() == 0) {
+                    r.status = NO_ACCOUNT;
+                    r.message = "该手机号还没有绑定云账号";
+                    return r;
+                }
+            } else {
+                if (!raw.matches("\\d{8}")) {
+                    r.status = NO_ACCOUNT;
+                    r.message = "请输入 8 位云账号 ID 或 11 位手机号";
+                    return r;
+                }
+                uid = raw;
+            }
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "云账号不存在";
+                return r;
+            }
+            String salt = a.optString("salt", "");
+            String saved = a.optString("pwd", "");
+            if (salt.length() == 0 || saved.length() == 0
+                    || !saved.equals(hash(pwd, salt))) {
+                r.status = BAD_PASSWORD;
+                r.message = "账号或密码不正确";
+                return r;
+            }
+            JSONObject data = open(a, pwd);
+            if (data == null) {
+                r.status = CORRUPT;
+                r.message = "云端数据校验失败，已阻止覆盖本机";
+                return r;
+            }
+            data.put("id", uid);
+            String nick = data.optString("nick", "");
+            if (nick.length() == 0) nick = a.optString("nickPub", uid);
+            data.put("nick", nick);
+            // 登录过就记下本机指纹，之后这台设备可以在“账号中心 → 找回”里重置密码。
+            try {
+                touchDevice(a, deviceKey(ctx));
+                bindDeviceCode(root, deviceRecoveryCode(ctx), deviceKey(ctx), uid);
+                all.put(key(uid), a);
+                root.put("accounts", all);
+                writeRoot(root);
+            } catch (Throwable ignored) { }
+            r.status = OK;
+            r.id = uid;
+            r.nick = nick;
+            r.account = data;
+            r.deviceOk = true;
+            r.message = "登录成功";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /**
+     * v372：只读拉取，不写设备指纹、不碰云端 root。
+     * 用于前台每 10 秒的跨设备增量同步；鉴权、解密和 login 完全一致。
+     */
+    public static Result pull(String idOrPhone, String pwd) {
+        Result r = new Result();
+        try {
+            String raw = idOrPhone == null ? "" : idOrPhone.trim();
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            String uid;
+            boolean byPhone = raw.matches("\\d{11}");
+            if (byPhone) {
+                uid = findPhoneAccountId(root, raw);
+                if (uid.length() == 0) {
+                    r.status = NO_ACCOUNT;
+                    r.message = "该手机号还没有绑定云账号";
+                    return r;
+                }
+            } else {
+                if (!raw.matches("\\d{8}")) {
+                    r.status = NO_ACCOUNT;
+                    r.message = "请输入 8 位云账号 ID 或 11 位手机号";
+                    return r;
+                }
+                uid = raw;
+            }
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "云账号不存在";
+                return r;
+            }
+            String salt = a.optString("salt", "");
+            String saved = a.optString("pwd", "");
+            if (salt.length() == 0 || saved.length() == 0
+                    || !saved.equals(hash(pwd, salt))) {
+                r.status = BAD_PASSWORD;
+                r.message = "账号或密码不正确";
+                return r;
+            }
+            JSONObject data = open(a, pwd);
+            if (data == null) {
+                r.status = CORRUPT;
+                r.message = "云端数据校验失败，已阻止覆盖本机";
+                return r;
+            }
+            data.put("id", uid);
+            String nick = data.optString("nick", "");
+            if (nick.length() == 0) nick = a.optString("nickPub", uid);
+            data.put("nick", nick);
+            r.status = OK;
+            r.id = uid;
+            r.nick = nick;
+            r.account = data;
+            r.message = "已拉取云端快照";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** 查找可找回账号：只允许登录过该账号的设备；返回公开昵称/手机号掩码，不返回密文。 */
+    public static Result inspectRecoverable(Context ctx, String id) {
+        Result r = new Result();
+        try {
+            String uid = id == null ? "" : id.trim();
+            if (!uid.matches("\\d{8}")) {
+                r.status = NO_ACCOUNT;
+                r.message = "识别码必须是 8 位数字";
+                return r;
+            }
+            JSONObject root = readRoot();
+            JSONObject a = findAccount(accounts(root), uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "没有找到这个云账号";
+                return r;
+            }
+            r.status = OK;
+            r.id = uid;
+            r.nick = a.optString("nickPub", "");
+            r.phoneMask = a.optString("phoneMask", "");
+            r.deviceOk = deviceKnown(ctx, a, uid);
+            r.message = r.deviceOk ? "本机登录过该账号，可以找回" : "本机没有该账号的登录记录";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** 登录过的设备重置密码：用本机快照重新加密，旧密码随即失效，账号数据不丢。 */
+    public static Result recover(Context ctx, String id, String newPwd, JSONObject snapshot) {
+        Result r = new Result();
+        try {
+            String uid = id == null ? "" : id.trim();
+            if (!uid.matches("\\d{8}")) {
+                r.status = NO_ACCOUNT;
+                r.message = "识别码必须是 8 位数字";
+                return r;
+            }
+            if (newPwd == null || newPwd.length() < 4) {
+                r.status = BAD_PASSWORD;
+                r.message = "新密码至少 4 位";
+                return r;
+            }
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "没有找到这个云账号";
+                return r;
+            }
+            if (!deviceKnown(ctx, a, uid)) {
+                r.status = DEVICE_UNKNOWN;
+                r.message = "这台设备没有登录过该账号，不能找回";
+                return r;
+            }
+            if (snapshot == null || snapshot.length() == 0) {
+                r.status = CORRUPT;
+                r.message = "本机没有该账号的本地快照，暂不能找回";
+                return r;
+            }
+            JSONObject data = snapshot;
+            String nick = data.optString("nick", "");
+            if (nick.length() == 0) nick = a.optString("nickPub", uid);
+            data.put("id", uid);
+            data.put("nick", nick);
+            a.put("nickPub", nick);
+            data.put("updated", System.currentTimeMillis());
+            String salt = newSalt();
+            a.put("salt", salt);
+            a.put("pwd", hash(newPwd, salt));
+            a.put("updated", System.currentTimeMillis());
+            seal(a, data, newPwd, salt);
+            bindDeviceCode(root, deviceRecoveryCode(ctx), deviceKey(ctx), uid);
+            all.put(key(uid), a);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = uid;
+            r.nick = nick;
+            r.account = data;
+            r.deviceOk = true;
+            r.message = "密码已重置，账号已找回";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** 收藏数组按歌曲 id 并集去重；坏数据时保留较新的本机串。 */
+    private static String songKey(JSONObject o) {
+        long id = o.optLong("id");
+        return id != 0 ? ("i" + id) : ("n" + o.optString("name", "")
+                + "|" + o.optString("artist", ""));
+    }
+
+    private static String mergeFavJson(String local, String remote, String deleted) {
+        try {
+            Map<String, Long> delAt = timesOf(deleted);
+            LinkedHashMap<String, JSONObject> merged = new LinkedHashMap<String, JSONObject>();
+            HashSet<String> localKeys = new HashSet<String>();
+            try {
+                JSONArray la = new JSONArray(local == null || local.length() == 0 ? "[]" : local);
+                for (int i = 0; i < la.length(); i++) {
+                    JSONObject lo = la.optJSONObject(i);
+                    if (lo != null) localKeys.add(songKey(lo));
+                }
+            } catch (Throwable ignored) { }
+            long syntheticBase = System.currentTimeMillis();
+            String[] srcs = {local, remote};
+            for (int si = 0; si < srcs.length; si++) {
+                String raw = srcs[si];
+                if (raw == null || raw.length() == 0) continue;
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String key = songKey(o);
+                    // v392：云端有、本机没有、又没时间戳的记录，视为刚同步过来的新收藏，
+                    // 给一个置顶时间；不再按“本机在前、云端追加”落到列表底部。
+                    if (si == 1 && !localKeys.contains(key) && o.optLong("at", 0) == 0) {
+                        try { o.put("at", syntheticBase - i); } catch (Throwable ignored) { }
+                    }
+                    JSONObject old = merged.get(key);
+                    // 同一首歌两端都有时保留收藏时间较新的记录。
+                    if (old == null || o.optLong("at", 0) > old.optLong("at", 0)) {
+                        merged.put(key, o);
+                    }
+                }
+            }
+            // v392：按收藏时间倒序，最新收藏必须在最上面。
+            // 之前并集按“本机在前、云端追加”，手机端同步后新歌会被塞到列表底部。
+            List<JSONObject> ordered = new ArrayList<JSONObject>(merged.values());
+            Collections.sort(ordered, new Comparator<JSONObject>() {
+                public int compare(JSONObject a, JSONObject b) {
+                    long ta = a == null ? 0 : a.optLong("at", 0);
+                    long tb = b == null ? 0 : b.optLong("at", 0);
+                    if (tb > ta) return 1;
+                    if (tb < ta) return -1;
+                    return 0;
+                }
+            });
+            JSONArray out = new JSONArray();
+            for (JSONObject o : ordered) {
+                if (o == null) continue;
+                String key = songKey(o);
+                Long deadAt = delAt.get(key);
+                // 删除时间不早于收藏时间：删除优先；重新收藏更晚：允许复活。
+                if (deadAt != null && o.optLong("at", 0) <= deadAt.longValue()) continue;
+                out.put(o);
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return local != null && local.length() > 0 ? local : (remote == null ? "" : remote);
+        }
+    }
+
+    private static String mergeDeletedJson(String local, String remote) {
+        try {
+            LinkedHashMap<String, JSONObject> merged = new LinkedHashMap<String, JSONObject>();
+            String[] srcs = {local, remote};
+            for (String raw : srcs) {
+                if (raw == null || raw.length() == 0) continue;
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String key = songKey(o);
+                    JSONObject old = merged.get(key);
+                    // 同 key 的墓碑保留删除时间更晚的一条。
+                    if (old == null || o.optLong("at", 0) >= old.optLong("at", 0)) {
+                        merged.put(key, o);
+                    }
+                }
+            }
+            JSONArray out = new JSONArray();
+            for (JSONObject o : merged.values()) out.put(o);
+            return out.toString();
+        } catch (Throwable t) {
+            return local != null && local.length() > 0 ? local : (remote == null ? "[]" : remote);
+        }
+    }
+
+    private static java.util.HashSet<String> keysOf(String raw) {
+        java.util.HashSet<String> out = new java.util.HashSet<String>();
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(raw == null || raw.length() == 0 ? "[]" : raw);
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o != null) out.add(songKey(o));
+            }
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    private static String pruneDeletedJson(String deleted, String fav) {
+        try {
+            Map<String, Long> favAt = timesOf(fav);
+            JSONArray arr = new JSONArray(deleted == null || deleted.length() == 0 ? "[]" : deleted);
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Long favTime = favAt.get(songKey(o));
+                // 收藏时间晚于删除时间，说明用户重新收藏了，撤掉墓碑。
+                if (favTime != null && favTime.longValue() > o.optLong("at", 0)) continue;
+                out.put(o);
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            return deleted == null || deleted.length() == 0 ? "[]" : deleted;
+        }
+    }
+
+    private static Map<String, Long> timesOf(String raw) {
+        Map<String, Long> out = new LinkedHashMap<String, Long>();
+        try {
+            JSONArray arr = new JSONArray(raw == null || raw.length() == 0 ? "[]" : raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String key = songKey(o);
+                Long old = out.get(key);
+                long at = o.optLong("at", 0);
+                if (old == null || at > old.longValue()) out.put(key, at);
+            }
+        } catch (Throwable ignored) { }
+        return out;
+    }
+
+    public static boolean sameFavContent(JSONObject a, JSONObject b) {
+        if (a == null || b == null) return a == b;
+        return keysOf(a.optString("fav", "")).equals(keysOf(b.optString("fav", "")))
+                && keysOf(a.optString("favDeleted", "[]")).equals(keysOf(b.optString("favDeleted", "[]")));
+    }
+
+    public static boolean sameRecentContent(JSONObject a, JSONObject b) {
+        if (a == null || b == null) return a == b;
+        return keysOf(a.optString("recent", "")).equals(keysOf(b.optString("recent", "")));
+    }
+
+    /** 最近播放按歌曲 id 并集去重，按播放时间倒序，最多 50 首。 */
+    public static String mergeRecentJson(String local, String remote) {
+        try {
+            LinkedHashMap<String, JSONObject> merged = new LinkedHashMap<String, JSONObject>();
+            String[] srcs = {local, remote};
+            for (String raw : srcs) {
+                if (raw == null || raw.length() == 0) continue;
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String key = songKey(o);
+                    JSONObject old = merged.get(key);
+                    if (old == null || o.optLong("at", 0) > old.optLong("at", 0)) {
+                        merged.put(key, o);
+                    }
+                }
+            }
+            List<JSONObject> list = new ArrayList<JSONObject>(merged.values());
+            Collections.sort(list, new Comparator<JSONObject>() {
+                public int compare(JSONObject a, JSONObject b) {
+                    long x = a.optLong("at", 0);
+                    long y = b.optLong("at", 0);
+                    return x == y ? 0 : (x > y ? -1 : 1);
+                }
+            });
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < list.size() && i < 50; i++) out.put(list.get(i));
+            return out.toString();
+        } catch (Throwable t) {
+            return local != null && local.length() > 0 ? local : (remote == null ? "" : remote);
+        }
+    }
+
+    /** 歌单名以 \u0001 分隔，并集去重。 */
+    private static String mergeNames(String local, String remote) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<String>();
+        String[] srcs = {local, remote};
+        for (String raw : srcs) {
+            if (raw == null || raw.length() == 0) continue;
+            for (String x : raw.split("\u0001")) if (x != null && x.length() > 0) set.add(x);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String x : set) {
+            if (sb.length() > 0) sb.append('\u0001');
+            sb.append(x);
+        }
+        return sb.toString();
+    }
+
+    /** 回写云端前先读当前云端并集，避免另一台设备的收藏被这次覆盖掉。 */
+    private static JSONObject mergeForPush(JSONObject local, JSONObject remote) throws Exception {
+        JSONObject out = new JSONObject();
+        if (remote != null) {
+            Iterator<String> it = remote.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                out.put(k, remote.opt(k));
+            }
+        }
+        if (local != null) {
+            Iterator<String> it = local.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                out.put(k, local.opt(k));
+            }
+        }
+        return mergeSnapshots(local, remote);
+    }
+
+    /** 兼容旧调用：三类内容都视为本机最新。 */
+    public static Result push(String id, String pwd, JSONObject snapshot) {
+        return push(id, pwd, snapshot, true, true, true);
+    }
+
+    /**
+     * v373：按类别增量推送。只有本机真正改过的类别才覆盖云端；
+     * 其他类别保留云端最新内容，避免两台设备互相用旧快照覆盖。
+     */
+    public static Result push(String id, String pwd, JSONObject snapshot,
+                              boolean dirtyFav, boolean dirtyRecent, boolean dirtyPlaylist) {
+        Result r = new Result();
+        try {
+            String uid = id == null ? "" : id.trim();
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                return r;
+            }
+            String salt = a.optString("salt", "");
+            if (!a.optString("pwd", "").equals(hash(pwd, salt))) {
+                r.status = BAD_PASSWORD;
+                return r;
+            }
+            JSONObject remote = open(a, pwd);
+            if (remote == null) {
+                r.status = CORRUPT;
+                r.message = "云端数据校验失败，已阻止覆盖";
+                return r;
+            }
+            JSONObject local = snapshot == null ? new JSONObject() : snapshot;
+            JSONObject data = new JSONObject();
+            Iterator<String> it = remote.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                data.put(k, remote.opt(k));
+            }
+
+            JSONObject merged = mergeSnapshots(local, data);
+            if (dirtyFav || !data.has("fav")) {
+                // v374：推送也先与云端并集，绝不用本机列表覆盖另一台设备新增的收藏。
+                data.put("fav", merged.optString("fav", ""));
+                data.put("favDeleted", merged.optString("favDeleted", "[]"));
+            } else if (!data.has("favDeleted")) {
+                data.put("favDeleted", local.optString("favDeleted", "[]"));
+            }
+            if (dirtyRecent || !data.has("recent")) {
+                // 最近播放：本地刚播的放最前，再接云端已有记录。
+                data.put("recent", mergeRecentJson(local.optString("recent", ""),
+                        data.optString("recent", "")));
+            }
+            if (dirtyPlaylist || !data.has("playlists")) {
+                data.put("playlists", merged.optString("playlists", ""));
+                data.put("plData", merged.optString("plData", "{}"));
+                data.put("plCovers", merged.optString("plCovers", "{}"));
+            }
+
+            // 资料以云端已有值为准；云端为空时才用本机兜底，避免旧设备覆盖新昵称/头像。
+            if (data.optString("nick", "").length() == 0) {
+                data.put("nick", local.optString("nick", ""));
+            }
+            if (data.optString("avatar", "").length() == 0) {
+                data.put("avatar", local.optString("avatar", ""));
+            }
+            if (data.optString("phone", "").length() == 0) {
+                data.put("phone", local.optString("phone", ""));
+            }
+
+            data.put("id", uid);
+            data.put("updated", System.currentTimeMillis());
+            seal(a, data, pwd, salt);
+            a.put("updated", System.currentTimeMillis());
+            all.put(key(uid), a);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = uid;
+            r.account = data;
+            r.message = "已加密同步到云端";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /**
+     * v436：公开主页快照。只放用户主动公开的昵称/签名/地区/偏好和歌单摘要，
+     * 不读加密账号内容，也不需要密码；私密歌单不会写进这个对象。
+     */
+    public static Result publishShowcase(String id, String pwd, JSONObject showcase) {
+        Result r = new Result();
+        try {
+            String uid = id == null ? "" : id.trim();
+            if (!uid.matches("\\d{8}")) {
+                r.status = NO_ACCOUNT;
+                r.message = "需要 8 位云账号 ID";
+                return r;
+            }
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                r.message = "云账号不存在";
+                return r;
+            }
+            String salt = a.optString("salt", "");
+            if (!a.optString("pwd", "").equals(hash(pwd, salt))) {
+                r.status = BAD_PASSWORD;
+                r.message = "账号或密码不正确";
+                return r;
+            }
+            JSONObject safe = showcase == null ? new JSONObject() : showcase;
+            String nick = safe.optString("nick", "");
+            if (nick.length() > 0) a.put("nickPub", nick);
+            a.put("showcase", new JSONObject(safe.toString()));
+            a.put("updated", System.currentTimeMillis());
+            all.put(key(uid), a);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = uid;
+            r.account = safe;
+            r.message = "公开主页已发布";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+
+    /** 读取公开主页快照；调用方只拿展示字段，拿不到加密账号内容。 */
+    public static JSONObject readShowcase(String id) {
+        try {
+            String uid = id == null ? "" : id.trim();
+            if (!uid.matches("\\d{8}")) return null;
+            JSONObject root = readRoot();
+            JSONObject a = findAccount(accounts(root), uid);
+            if (a == null) return null;
+            JSONObject s = a.optJSONObject("showcase");
+            if (s == null) return null;
+            return new JSONObject(s.toString());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 修改资料/密码时同步云端；oldPwd 为当前密码，newPwd 为空表示不改密码。 */
+    public static Result updateProfile(String id, String oldPwd, String newPwd,
+                                       String nick, String avatar, String rawPhone) {
+        Result r = new Result();
+        try {
+            String uid = id == null ? "" : id.trim();
+            JSONObject root = readRoot();
+            JSONObject all = accounts(root);
+            JSONObject a = findAccount(all, uid);
+            if (a == null) {
+                r.status = NO_ACCOUNT;
+                return r;
+            }
+            String salt = a.optString("salt", "");
+            if (salt.length() == 0
+                    || !a.optString("pwd", "").equals(hash(oldPwd, salt))) {
+                r.status = BAD_PASSWORD;
+                return r;
+            }
+            JSONObject data = open(a, oldPwd);
+            if (data == null) {
+                r.status = CORRUPT;
+                r.message = "云端数据校验失败";
+                return r;
+            }
+            if (nick != null) {
+                data.put("nick", nick);
+                a.put("nickPub", nick);
+            }
+            if (avatar != null) data.put("avatar", avatar);
+            // v357：绑定手机号后可用手机号登录；公开桶只存号码哈希和掩码。
+            if (rawPhone != null && rawPhone.trim().length() > 0) {
+                String phone = normalizePhone(rawPhone);
+                if (phone.length() == 0) {
+                    r.status = INVALID_PHONE;
+                    r.message = "请输入 11 位手机号";
+                    return r;
+                }
+                String pkey = phoneKey(phone);
+                JSONObject phones = root.optJSONObject("phones");
+                if (phones == null) phones = new JSONObject();
+                String oldKey = a.optString("phoneHash", "");
+                String owner = phones.optString(pkey, "");
+                if (owner.length() > 0 && !owner.equals(uid)) {
+                    r.status = PHONE_TAKEN;
+                    r.message = "这个手机号已绑定其他云账号";
+                    return r;
+                }
+                if (oldKey.length() > 0 && !oldKey.equals(pkey)
+                        && uid.equals(phones.optString(oldKey, ""))) {
+                    phones.remove(oldKey);
+                }
+                phones.put(pkey, uid);
+                a.put("phoneHash", pkey);
+                a.put("phoneMask", maskPhone(phone));
+                root.put("phones", phones);
+                data.put("phone", phone);
+            }
+            data.put("id", uid);
+            data.put("updated", System.currentTimeMillis());
+            if (newPwd != null && newPwd.length() > 0) {
+                String newSalt = newSalt();
+                a.put("salt", newSalt);
+                a.put("pwd", hash(newPwd, newSalt));
+                seal(a, data, newPwd, newSalt);
+            } else {
+                seal(a, data, oldPwd, salt);
+            }
+            a.put("updated", System.currentTimeMillis());
+            all.put(key(uid), a);
+            root.put("accounts", all);
+            writeRoot(root);
+            r.status = OK;
+            r.id = uid;
+            r.nick = nick == null ? data.optString("nick", "") : nick;
+            r.account = data;
+            r.message = "云端资料已加密更新";
+        } catch (Exception e) {
+            r.status = NETWORK;
+            r.message = e.getClass().getSimpleName()
+                    + (e.getMessage() == null || e.getMessage().length() == 0
+                    ? "" : " · " + e.getMessage());
+        }
+        return r;
+    }
+}
