@@ -82,7 +82,7 @@ cp keystore.properties.example keystore.properties
   "versionCode": 2,
   "versionName": "1.1.0",
   "url": "https://example.com/YUMI_Lite_v1.1.0.apk",
-  "size": 313724,
+  "size": 313913,
   "md5": "...",
   "notes": "修复推荐页并补回歌词、音效、解灰和更新下载器"
 }

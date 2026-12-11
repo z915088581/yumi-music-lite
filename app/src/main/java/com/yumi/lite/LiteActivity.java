@@ -582,16 +582,22 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         addStat(stats, String.valueOf(playlists.names().size()), "歌单", PAGE_LIBRARY, 2);
 
         LinearLayout recHead = LiteKit.row(this);
+        recHead.setGravity(Gravity.CENTER_VERTICAL);
         recHead.addView(section("为你推荐"), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        recHead.addView(action("换一批", new View.OnClickListener() {
+        recHead.addView(pill("换一批", false, new View.OnClickListener() {
             public void onClick(View v) { loadRecommend(true); }
         }));
-        body.addView(recHead);
+        LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rhlp.topMargin = dp(22);
+        body.addView(recHead, rhlp);
         recommendBox = new LinearLayout(this);
         recommendBox.setOrientation(LinearLayout.VERTICAL);
-        body.addView(recommendBox, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rblp.topMargin = dp(8);
+        body.addView(recommendBox, rblp);
         loadRecommend(false);
 
         List<Song> recentList = recent.getAll();
