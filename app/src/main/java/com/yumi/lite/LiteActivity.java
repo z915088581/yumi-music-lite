@@ -1473,8 +1473,12 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private void showUpdateDialog(final LiteUpdate.Info info) {
         final Dialog d = darkDialog("发现新版本");
         LinearLayout panel = (LinearLayout) d.findViewById(734512);
-        panel.addView(LiteKit.text(this, "v" + info.versionName + "  ·  " + (info.size > 0
-                        ? (info.size / 1024 / 1024) + " MB" : "大小未知"), 11, LiteKit.ACCENT));
+        String sizeText = info.size <= 0 ? "大小未知"
+                : info.size >= 1048576
+                ? String.format(java.util.Locale.US, "%.1f MB", info.size / 1048576f)
+                : Math.max(1, info.size / 1024) + " KB";
+        panel.addView(LiteKit.text(this, "v" + info.versionName + "  ·  " + sizeText,
+                11, LiteKit.ACCENT));
         TextView notes = LiteKit.text(this, info.notes.length() == 0 ? "稳定性与细节修复。" : info.notes,
                 10.5f, LiteKit.DIM);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(

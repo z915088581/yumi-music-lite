@@ -62,10 +62,11 @@ public final class LiteUpdate {
             public void run() {
                 Info best = null;
                 String err = null;
-                String[] urls = {MANIFEST, MANIFEST_ALT};
+                String[] urls = {MANIFEST_ALT, MANIFEST};
+                String bust = "?t=" + System.currentTimeMillis();
                 for (int i = 0; i < urls.length; i++) {
                     try {
-                        String text = Http.getStringFast(urls[i], 7000);
+                        String text = Http.getStringFast(urls[i] + bust, 7000);
                         Info info = parse(text);
                         if (info != null && info.url.length() > 0
                                 && (best == null || info.versionCode > best.versionCode)) {

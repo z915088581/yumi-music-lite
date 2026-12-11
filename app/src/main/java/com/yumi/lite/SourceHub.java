@@ -481,10 +481,9 @@ public class SourceHub {
         urls.add("https://splayer-music.pages.dev/api/netease/song/url/v1?id=" + enc(id) + "&level=" + enc(level));
         urls.add("https://api.byfuns.top/1/?id=" + enc(id) + "&level=" + enc(level));
         urls.add("https://oiapi.net/api/Music_163?id=" + enc(id));
-        urls.add("https://music-api.gdstudio.xyz/api.php?types=url&source=netease&id=" + enc(id) + "&br=320");
         for (int i = 0; i < urls.size(); i++) {
             try {
-                String text = Http.getStringFast(urls.get(i), 6500);
+                String text = Http.getStringFast(urls.get(i), 2500);
                 String u = parseUnblockUrl(text);
                 if (u.length() > 0) return prefUrl(u);
             } catch (Throwable ignored) {
