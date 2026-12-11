@@ -1,8 +1,8 @@
 {
   "versionCode": 3,
   "versionName": "1.2.0",
-  "url": "https://aka.doubaocdn.com/s/88UOA3URiy",
-  "size": 314271,
-  "md5": "f521bc3276a48d57cdd04df7e31f6308",
+  "url": "https://aka.doubaocdn.com/s/9uecB62kMO",
+  "size": 314469,
+  "md5": "4407341ac3cf2a54de05aea719e9da04",
   "notes": "手机端底部导航改为悬浮 Dock，加入“我的曲库”常驻入口；曲库标题、迷你播放器提示与 Dock 选中态同步调整。"
 }

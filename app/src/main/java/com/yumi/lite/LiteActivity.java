@@ -82,6 +82,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private TextView pageSubtitle;
     private TextView clock;
     private LinearLayout mini;
+    private View miniHost;
     private ImageView miniCover;
     private TextView miniTitle;
     private TextView miniArtist;
@@ -238,7 +239,17 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         pageHost = new FrameLayout(this);
         shell.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        shell.addView(buildMini(), new LinearLayout.LayoutParams(
+        FrameLayout miniHost = new FrameLayout(this);
+        this.miniHost = miniHost;
+        miniHost.setVisibility(View.GONE);
+        miniHost.setPadding(dp(12), dp(2), dp(12), dp(2));
+        View phoneMini = buildMini();
+        phoneMini.setBackground(LiteKit.glass(this, 26, dp(20)));
+        if (android.os.Build.VERSION.SDK_INT >= 21) phoneMini.setElevation(dp(7));
+        FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(62), Gravity.BOTTOM);
+        miniHost.addView(phoneMini, mlp);
+        shell.addView(miniHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
         FrameLayout dockHost = new FrameLayout(this);
         dockHost.setPadding(dp(12), dp(4), dp(12), dp(9));
@@ -257,6 +268,9 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 dockW, dp(62), Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
         dlp.bottomMargin = dp(3);
         dockHost.addView(navBar, dlp);
+        navBar.setAlpha(0f);
+        navBar.setTranslationY(dp(10));
+        navBar.animate().alpha(1f).translationY(0f).setDuration(260).start();
         shell.addView(dockHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(74)));
     }
@@ -2301,9 +2315,11 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         Song song = service == null ? null : service.getCurrent();
         if (song == null) {
             if (mini != null) mini.setVisibility(View.GONE);
+            if (miniHost != null) miniHost.setVisibility(View.GONE);
             if (playerOpen) closePlayer();
             return;
         }
+        if (miniHost != null) miniHost.setVisibility(View.VISIBLE);
         if (mini != null) {
             mini.setVisibility(View.VISIBLE);
             miniTitle.setText(safe(song.name));
@@ -2352,6 +2368,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private void refreshMini() {
         if (service == null || service.getCurrent() == null) {
             if (mini != null) mini.setVisibility(View.GONE);
+            if (miniHost != null) miniHost.setVisibility(View.GONE);
         } else {
             refreshState();
         }
