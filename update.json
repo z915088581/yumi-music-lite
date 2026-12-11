@@ -1,8 +1,8 @@
 {
   "versionCode": 2,
   "versionName": "1.1.0",
-  "url": "https://aka.doubaocdn.com/s/vFZVsagwYh",
-  "size": 313913,
-  "md5": "6f7cf040380b1fbc1c9618094f7c9c23",
+  "url": "https://aka.doubaocdn.com/s/LamnnEu0Yr",
+  "size": 313924,
+  "md5": "5657d14d36e8c84bc1514aeab86e2452",
   "notes": "修复推荐页：推荐卡片与“换一批”分离，接入热门歌单、失败重试与整单载入；补回歌词、音效、解灰和更新下载器。"
 }

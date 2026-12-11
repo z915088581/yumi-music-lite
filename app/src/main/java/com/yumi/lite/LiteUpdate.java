@@ -25,9 +25,9 @@ import java.security.MessageDigest;
 public final class LiteUpdate {
 
     public static final String MANIFEST =
-            "https://cdn.jsdelivr.net/gh/z915088581/yumi-music-lite@master/update.json";
+            "https://cdn.jsdelivr.net/gh/z915088581/yumi-music-lite@master/stable.json";
     public static final String MANIFEST_ALT =
-            "https://raw.githubusercontent.com/z915088581/yumi-music-lite/master/update.json";
+            "https://raw.githubusercontent.com/z915088581/yumi-music-lite/master/stable.json";
     private static final String APK_NAME = "yumi-lite-update.apk";
 
     public interface CheckCallback {
