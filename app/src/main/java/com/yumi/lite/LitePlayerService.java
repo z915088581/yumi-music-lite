@@ -53,6 +53,7 @@ public class LitePlayerService extends Service {
     private Listener listener;
     private AudioManager audioManager;
     private boolean foreground;
+    private int effectMode;
 
     public class LocalBinder extends Binder {
         public LitePlayerService getService() { return LitePlayerService.this; }
@@ -122,6 +123,7 @@ public class LitePlayerService extends Service {
                         public void run() {
                             if (index != my || mySession != session) return;
                             player = new SysPlayer();
+                            player.setEffect(effectMode);
                             player.setDurationHint(song.durationMs > 0 ? (int) song.durationMs : 0);
                             player.setListener(new SysPlayer.Listener() {
                                 public void onPrepared() {
@@ -262,6 +264,17 @@ public class LitePlayerService extends Service {
     public String getErrorText() { return errorText; }
     public int getMode() { return mode; }
     public int getIndex() { return index; }
+    public int getEffect() { return effectMode; }
+
+    public void setEffect(int n) {
+        if (n < 0 || n > 7) n = 0;
+        effectMode = n;
+        if (player != null) {
+            try { player.setEffect(n); } catch (Throwable ignored) { }
+        }
+        notifyState();
+    }
+
     public Song getCurrent() { return index >= 0 && index < queue.size() ? queue.get(index) : null; }
 
     public List<Song> getQueue() { return new ArrayList<Song>(queue); }

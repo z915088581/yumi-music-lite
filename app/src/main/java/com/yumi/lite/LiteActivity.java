@@ -2,6 +2,7 @@ package com.yumi.lite;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.app.ProgressDialog;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -50,6 +51,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
 
     private static final String PREFS = "yumi_lite";
     private static final String KEY_MODE = "display_mode"; // 0 auto 1 phone 2 car
+    private static final String KEY_EFFECT = "effect_mode";
+    private static final String KEY_UNBLOCK = "unblock_base";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LitePlayerService service;
@@ -60,6 +63,15 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private boolean playerOpen;
     private boolean queueOpen;
     private boolean draggingSeek;
+    private int effectMode;
+    private LinearLayout recommendBox;
+    private boolean recommendLoading;
+    private int recommendGen;
+    private boolean lyricOpen;
+    private FrameLayout lyricOverlay;
+    private LiteLyricView lyricView;
+    private String lyricKey = "";
+    private List<LiteLyric.Line> lyricLines;
 
     private FrameLayout root;
     private FrameLayout pageHost;
@@ -104,6 +116,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             service = ((LitePlayerService.LocalBinder) binder).getService();
             bound = true;
             service.setListener(LiteActivity.this);
+            service.setEffect(effectMode);
             refreshMini();
             if (playerOpen) rebuildPlayer();
         }
@@ -122,6 +135,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 WindowManager.LayoutParams.FLAG_FULLSCREEN);
         CloudAccount.attach(this);
         YLog.init(this);
+        effectMode = getSharedPreferences(PREFS, MODE_PRIVATE).getInt(KEY_EFFECT, 0);
+        SourceHub.setUnblockBase(getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_UNBLOCK, ""));
         root = new FrameLayout(this);
         root.setBackgroundColor(LiteKit.BG);
         root.addView(new LiteBackdrop(this), new FrameLayout.LayoutParams(
@@ -520,7 +535,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tlp.topMargin = dp(8);
         hero.addView(title, tlp);
-        TextView sub = LiteKit.text(this, "基础播放、手机/车机双布局、云同步。\n没有主题商店，也没有层层叠叠的入口。",
+        TextView sub = LiteKit.text(this, "搜索播放、歌词音效、手机/车机双布局、云同步。\n保留更新下载器，去掉主题商店和层层叠叠的入口。",
                 11.5f, LiteKit.DIM);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -565,6 +580,19 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         addStat(stats, String.valueOf(fav.getAll().size()), "收藏", PAGE_LIBRARY, 0);
         addStat(stats, String.valueOf(recent.getAll().size()), "最近", PAGE_LIBRARY, 1);
         addStat(stats, String.valueOf(playlists.names().size()), "歌单", PAGE_LIBRARY, 2);
+
+        LinearLayout recHead = LiteKit.row(this);
+        recHead.addView(section("为你推荐"), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        recHead.addView(action("换一批", new View.OnClickListener() {
+            public void onClick(View v) { loadRecommend(true); }
+        }));
+        body.addView(recHead);
+        recommendBox = new LinearLayout(this);
+        recommendBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(recommendBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        loadRecommend(false);
 
         List<Song> recentList = recent.getAll();
         List<Song> favList = fav.getAll();
@@ -626,6 +654,150 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         c.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { libTab = tab; showPage(target); }
         });
+    }
+
+    private void loadRecommend(boolean force) {
+        if (recommendBox == null || recommendLoading && !force) return;
+        final int gen = ++recommendGen;
+        recommendLoading = true;
+        recommendBox.removeAllViews();
+        TextView loading = LiteKit.text(this, "正在读取热门歌单…", 10.5f, LiteKit.WEAK);
+        loading.setPadding(dp(4), dp(14), dp(4), dp(14));
+        recommendBox.addView(loading);
+        new Thread(new Runnable() {
+            public void run() {
+                final List<LiteRecommend.Catalog> list;
+                final String err;
+                try {
+                    list = LiteRecommend.hotPlaylists(6);
+                    err = null;
+                } catch (Throwable t) {
+                    final String message = t.getMessage();
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (gen != recommendGen || recommendBox == null || recommendBox.getParent() == null) return;
+                            recommendLoading = false;
+                            showRecommendError(message);
+                        }
+                    });
+                    return;
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (gen != recommendGen || recommendBox == null || recommendBox.getParent() == null) return;
+                        recommendLoading = false;
+                        renderRecommend(list);
+                    }
+                });
+            }
+        }, "yumi-lite-recommend").start();
+    }
+
+    private void showRecommendError(String msg) {
+        if (recommendBox == null || recommendBox.getParent() == null) return;
+        recommendBox.removeAllViews();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(14), dp(14), dp(14));
+        box.setBackground(LiteKit.glassSoft(this, dp(16)));
+        TextView t = LiteKit.bold(this, "推荐暂时没有加载出来", 12.5f, LiteKit.TEXT);
+        box.addView(t);
+        TextView s = LiteKit.text(this, (msg == null ? "网络不可用" : msg) + " · 点这里重试", 10, LiteKit.WEAK);
+        s.setPadding(0, dp(5), 0, 0);
+        s.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { loadRecommend(true); }
+        });
+        box.addView(s);
+        recommendBox.addView(box);
+    }
+
+    private void renderRecommend(List<LiteRecommend.Catalog> list) {
+        if (recommendBox == null) return;
+        recommendBox.removeAllViews();
+        if (list == null || list.isEmpty()) {
+            showRecommendError("没有返回歌单");
+            return;
+        }
+        int cols = car() ? 3 : 2;
+        for (int i = 0; i < list.size(); i += cols) {
+            LinearLayout row = LiteKit.row(this);
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.topMargin = i == 0 ? 0 : dp(9);
+            recommendBox.addView(row, rlp);
+            for (int j = 0; j < cols; j++) {
+                int idx = i + j;
+                if (idx >= list.size()) {
+                    View spacer = new View(this);
+                    LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    sp.leftMargin = dp(4);
+                    sp.rightMargin = dp(4);
+                    row.addView(spacer, sp);
+                    continue;
+                }
+                View card = recommendCard(list.get(idx));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                lp.leftMargin = dp(4);
+                lp.rightMargin = dp(4);
+                row.addView(card, lp);
+            }
+        }
+    }
+
+    private View recommendCard(final LiteRecommend.Catalog c) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(8), dp(8), dp(8), dp(9));
+        card.setBackground(LiteKit.glassSoft(this, dp(16)));
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.setImageBitmap(LiteKit.placeholder(this, dp(80)));
+        card.addView(cover, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(car() ? 104 : 124)));
+        LiteArt.load(cover, c.picUrl, dp(car() ? 104 : 124), dp(10));
+        TextView name = LiteKit.bold(this, safe(c.name), 11.5f, LiteKit.TEXT);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(7);
+        card.addView(name, nlp);
+        TextView desc = LiteKit.text(this, safe(c.desc), 9, LiteKit.WEAK);
+        desc.setSingleLine(true);
+        desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(desc);
+        LiteKit.press(card);
+        card.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openCatalog(c); }
+        });
+        return card;
+    }
+
+    private void openCatalog(final LiteRecommend.Catalog c) {
+        if (c == null) return;
+        toast("正在载入「" + c.name + "」");
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final List<Song> songs = LiteRecommend.playlistSongs(c.id);
+                    ui.post(new Runnable() {
+                        public void run() {
+                            if (service == null) { toast("播放器还在准备"); return; }
+                            if (songs == null || songs.isEmpty()) { toast("这个歌单没有歌曲"); return; }
+                            service.playQueue(songs, 0);
+                            openPlayer();
+                            toast("已载入 " + songs.size() + " 首");
+                        }
+                    });
+                } catch (Throwable t) {
+                    final String message = t.getMessage();
+                    ui.post(new Runnable() {
+                        public void run() { toast("歌单载入失败：" + message); }
+                    });
+                }
+            }
+        }, "yumi-lite-catalog").start();
     }
 
     private View songRow(final Song song, final List<Song> queue, final int index) {
@@ -1051,7 +1223,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         LinearLayout source = (LinearLayout) card(18);
         body.addView(source);
         source.addView(LiteKit.bold(this, "官方接口优先", 14, LiteKit.TEXT));
-        source.addView(LiteKit.text(this, "只走五个平台的官方公开接口，不包含任何解灰或中转。",
+        source.addView(LiteKit.text(this, "官方接口优先；网易云受限时按下方的解灰设置走兜底线路。",
                 10.5f, LiteKit.WEAK));
         LinearLayout srcWrap = new LinearLayout(this);
         srcWrap.setOrientation(LinearLayout.VERTICAL);
@@ -1082,6 +1254,9 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             if (i % 3 > 0) clp.leftMargin = dp(7);
             (i < 3 ? srcRow1 : srcRow2).addView(chip, clp);
         }
+
+        addEffectSection(body);
+        addUnblockSection(body);
 
         body.addView(section("云同步"));
         LinearLayout cloud = (LinearLayout) card(18);
@@ -1141,11 +1316,13 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         clp.topMargin = dp(6);
         storage.addView(clear, clp);
 
+        addUpdateSection(body);
+
         body.addView(section("关于"));
         LinearLayout about = (LinearLayout) card(18);
         body.addView(about);
-        about.addView(LiteKit.bold(this, "YUMI Lite 1.0.0", 15, LiteKit.TEXT));
-        about.addView(LiteKit.text(this, "独立分仓 · 开源 · 不并入完整版\n基础播放 / 资料库 / 手机车机 / 云同步",
+        about.addView(LiteKit.bold(this, "YUMI Lite " + LiteUpdate.currentLabel(), 15, LiteKit.TEXT));
+        about.addView(LiteKit.text(this, "独立分仓 · 开源 · 不并入完整版\n搜索播放 / 歌词音效 / 解灰 / 手机车机 / 云同步",
                 10.5f, LiteKit.DIM));
         TextView repo = LiteKit.text(this, "github.com/z915088581/yumi-music-lite", 10, LiteKit.ACCENT);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
@@ -1161,6 +1338,220 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             }
         });
         return sv;
+    }
+
+    private void addEffectSection(LinearLayout body) {
+        body.addView(section("音效"));
+        LinearLayout fx = (LinearLayout) card(18);
+        body.addView(fx);
+        fx.addView(LiteKit.bold(this, "均衡器预设", 14, LiteKit.TEXT));
+        fx.addView(LiteKit.text(this, "播放中切换立即生效；部分车机音频通道不支持时自动忽略。",
+                10.5f, LiteKit.WEAK));
+        final String[] names = {"关闭", "流行", "摇滚", "古典", "人声", "爵士", "电子", "低音"};
+        LinearLayout row1 = LiteKit.row(this);
+        LinearLayout.LayoutParams r1 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r1.topMargin = dp(10);
+        fx.addView(row1, r1);
+        LinearLayout row2 = LiteKit.row(this);
+        LinearLayout.LayoutParams r2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        r2.topMargin = dp(7);
+        fx.addView(row2, r2);
+        for (int i = 0; i < names.length; i++) {
+            final int val = i;
+            TextView chip = pill(names[i], effectMode == i, new View.OnClickListener() {
+                public void onClick(View v) { setEffectPreset(val); }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i % 4 > 0) lp.leftMargin = dp(7);
+            (i < 4 ? row1 : row2).addView(chip, lp);
+        }
+    }
+
+    private void setEffectPreset(int n) {
+        effectMode = n;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(KEY_EFFECT, n).apply();
+        if (service != null) service.setEffect(n);
+        toast(n == 0 ? "音效已关闭" : "音效已切换");
+        showPage(PAGE_SETTINGS);
+    }
+
+    private void addUnblockSection(LinearLayout body) {
+        body.addView(section("解灰"));
+        LinearLayout box = (LinearLayout) card(18);
+        body.addView(box);
+        box.addView(LiteKit.bold(this, "网易云 VIP / 版权曲", 14, LiteKit.TEXT));
+        box.addView(LiteKit.text(this, "官方地址失败时优先走你填的 UnblockNeteaseMusic 兼容服务；留空使用内置兜底线路。只作用于网易云。",
+                10.5f, LiteKit.WEAK));
+        final EditText e = new EditText(this);
+        e.setSingleLine(true);
+        e.setTextSize(12);
+        e.setTextColor(LiteKit.TEXT);
+        e.setHintTextColor(0x55FFFFFF);
+        e.setHint("http://192.168.1.10:8080");
+        e.setText(SourceHub.getUnblockBase());
+        e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        e.setBackground(LiteKit.glassSoft(this, dp(12)));
+        e.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elp.topMargin = dp(10);
+        box.addView(e, elp);
+        LinearLayout btns = LiteKit.row(this);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(8);
+        box.addView(btns, blp);
+        btns.addView(pill("保存", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                String raw = e.getText().toString().trim();
+                SourceHub.setUnblockBase(raw);
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_UNBLOCK, SourceHub.getUnblockBase()).apply();
+                toast(SourceHub.hasUnblock() ? "解灰服务已保存" : "已改为内置解灰线路");
+                showPage(PAGE_SETTINGS);
+            }
+        }));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(7);
+        btns.addView(pill("清空", false, new View.OnClickListener() {
+            public void onClick(View v) {
+                e.setText("");
+                SourceHub.setUnblockBase("");
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_UNBLOCK, "").apply();
+                toast("已改为内置解灰线路");
+            }
+        }), lp);
+    }
+
+    private void addUpdateSection(LinearLayout body) {
+        body.addView(section("更新"));
+        LinearLayout box = (LinearLayout) card(18);
+        body.addView(box);
+        box.addView(LiteKit.bold(this, "当前版本  " + LiteUpdate.currentLabel(), 14, LiteKit.TEXT));
+        box.addView(LiteKit.text(this, "从本仓库的 update.json 检查新版本，下载后交给系统安装器；不会更新成完整版。",
+                10.5f, LiteKit.WEAK));
+        LinearLayout btns = LiteKit.row(this);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(10);
+        box.addView(btns, blp);
+        btns.addView(pill("检测更新", true, new View.OnClickListener() {
+            public void onClick(View v) { checkUpdate(); }
+        }));
+    }
+
+    private void checkUpdate() {
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在检查更新…");
+        pd.setCancelable(false);
+        pd.show();
+        LiteUpdate.check(new LiteUpdate.CheckCallback() {
+            public void onResult(final LiteUpdate.Info info, final String error) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        try { pd.dismiss(); } catch (Throwable ignored) { }
+                        if (info == null) {
+                            toast("检查失败：" + (error == null ? "网络不可用" : error));
+                            return;
+                        }
+                        if (!LiteUpdate.isNewer(info)) {
+                            toast("已是最新版本 " + LiteUpdate.currentLabel());
+                            return;
+                        }
+                        showUpdateDialog(info);
+                    }
+                });
+            }
+        });
+    }
+
+    private void showUpdateDialog(final LiteUpdate.Info info) {
+        final Dialog d = darkDialog("发现新版本");
+        LinearLayout panel = (LinearLayout) d.findViewById(734512);
+        panel.addView(LiteKit.text(this, "v" + info.versionName + "  ·  " + (info.size > 0
+                        ? (info.size / 1024 / 1024) + " MB" : "大小未知"), 11, LiteKit.ACCENT));
+        TextView notes = LiteKit.text(this, info.notes.length() == 0 ? "稳定性与细节修复。" : info.notes,
+                10.5f, LiteKit.DIM);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        nlp.topMargin = dp(8);
+        panel.addView(notes, nlp);
+        LinearLayout btns = LiteKit.row(this);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(14);
+        panel.addView(btns, blp);
+        View flex = new View(this);
+        btns.addView(flex, new LinearLayout.LayoutParams(0, 1, 1f));
+        btns.addView(dialogButton("稍后", false, new View.OnClickListener() {
+            public void onClick(View v) { d.dismiss(); }
+        }));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = dp(8);
+        btns.addView(dialogButton("下载并安装", true, new View.OnClickListener() {
+            public void onClick(View v) {
+                d.dismiss();
+                downloadUpdate(info);
+            }
+        }), lp);
+        d.show();
+        Window w = d.getWindow();
+        if (w != null) {
+            int width = Math.min(getResources().getDisplayMetrics().widthPixels - dp(36), dp(430));
+            w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private void downloadUpdate(final LiteUpdate.Info info) {
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setMessage("正在下载更新…");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        if (info.size <= 0) pd.setIndeterminate(true);
+        pd.show();
+        LiteUpdate.download(this, info, new LiteUpdate.DownloadCallback() {
+            public void onProgress(final int percent, final long done, final long total) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (percent >= 0) {
+                            pd.setIndeterminate(false);
+                            pd.setProgress(percent);
+                        }
+                    }
+                });
+            }
+
+            public void onDone(final java.io.File apk) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        try { pd.dismiss(); } catch (Throwable ignored) { }
+                        String bad = LiteUpdate.verifyApk(LiteActivity.this, apk);
+                        if (bad != null) { toast(bad); return; }
+                        String err = LiteUpdate.install(LiteActivity.this, apk);
+                        if (err != null) {
+                            toast("安装器未启动：" + err);
+                            LiteUpdate.openInstallSettings(LiteActivity.this);
+                        }
+                    }
+                });
+            }
+
+            public void onError(final String message) {
+                ui.post(new Runnable() {
+                    public void run() {
+                        try { pd.dismiss(); } catch (Throwable ignored) { }
+                        toast("下载失败：" + message);
+                    }
+                });
+            }
+        });
     }
 
     private void setDisplayMode(int mode) {
@@ -1530,6 +1921,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             playerOverlay = null;
         }
         closeQueue();
+        closeLyrics();
     }
 
     private void rebuildPlayer() {
@@ -1567,6 +1959,17 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         llp.leftMargin = dp(12);
         top.addView(label, llp);
+        TextView lyricBtn = LiteKit.text(this, "词", 10, LiteKit.DIM);
+        lyricBtn.setPadding(dp(10), dp(7), dp(10), dp(7));
+        lyricBtn.setBackground(LiteKit.glassSoft(this, dp(14)));
+        LiteKit.press(lyricBtn);
+        lyricBtn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showLyrics(); }
+        });
+        LinearLayout.LayoutParams lblp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lblp.rightMargin = dp(6);
+        top.addView(lyricBtn, lblp);
         playerQueueCount = LiteKit.text(this, "队列", 10, LiteKit.DIM);
         playerQueueCount.setPadding(dp(10), dp(7), dp(10), dp(7));
         playerQueueCount.setBackground(LiteKit.glassSoft(this, dp(14)));
@@ -1626,6 +2029,17 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         playerAlbum.setEllipsize(android.text.TextUtils.TruncateAt.END);
         playerAlbum.setGravity(car() ? Gravity.LEFT : Gravity.CENTER);
         info.addView(playerAlbum);
+        playerLyric = LiteKit.text(this, "", 10.5f, LiteKit.ACCENT);
+        playerLyric.setSingleLine(true);
+        playerLyric.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        playerLyric.setGravity(car() ? Gravity.LEFT : Gravity.CENTER);
+        LinearLayout.LayoutParams lylp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lylp.topMargin = dp(7);
+        info.addView(playerLyric, lylp);
+        playerLyric.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showLyrics(); }
+        });
         playerSource = LiteKit.text(this, "官方音源 · 在线", 10, LiteKit.ACCENT);
         playerSource.setGravity(car() ? Gravity.LEFT : Gravity.CENTER);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(
@@ -1729,6 +2143,117 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         return m + ":" + (r < 10 ? "0" + r : String.valueOf(r));
     }
 
+    private void showLyrics() {
+        if (!playerOpen || service == null) return;
+        if (lyricOpen) { closeLyrics(); return; }
+        Song song = service.getCurrent();
+        if (song == null) return;
+        lyricOpen = true;
+        lyricOverlay = new FrameLayout(this);
+        lyricOverlay.setBackgroundColor(0xFA07090C);
+        lyricOverlay.addView(new LiteBackdrop(this), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        lyricOverlay.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LinearLayout top = LiteKit.row(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(18), dp(10), dp(18), dp(4));
+        col.addView(top, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        ImageView close = LiteKit.icon(this, LiteIcons.BACK, LiteKit.TEXT, 20);
+        close.setPadding(dp(8), dp(8), dp(8), dp(8));
+        close.setBackground(LiteKit.round(0x16FFFFFF, dp(18)));
+        LiteKit.press(close);
+        close.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closeLyrics(); }
+        });
+        top.addView(close, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams twlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        twlp.leftMargin = dp(12);
+        top.addView(titleWrap, twlp);
+        TextView title = LiteKit.bold(this, safe(song.name), 15, LiteKit.TEXT);
+        title.setSingleLine(true);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleWrap.addView(title);
+        titleWrap.addView(LiteKit.text(this, safe(song.artist) + "  ·  歌词", 10, LiteKit.WEAK));
+        lyricView = new LiteLyricView(this);
+        lyricView.setEmptyText(lyricLines == null ? "正在加载歌词…" : "暂无歌词");
+        lyricView.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { closeLyrics(); }
+        });
+        col.addView(lyricView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (lyricLines != null) lyricView.setLines(lyricLines);
+        lyricView.setPosition(service.getPosition());
+        overlayLayer.addView(lyricOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        updateLyricForSong(song);
+    }
+
+    private void closeLyrics() {
+        if (!lyricOpen) return;
+        lyricOpen = false;
+        if (lyricOverlay != null) {
+            overlayLayer.removeView(lyricOverlay);
+            lyricOverlay = null;
+        }
+        lyricView = null;
+    }
+
+    private void updateLyricForSong(Song song) {
+        if (song == null) return;
+        final String key = song.source + "_" + song.playId();
+        if (key.equals(lyricKey)) return;
+        lyricKey = key;
+        lyricLines = null;
+        if (lyricView != null) {
+            lyricView.setEmptyText("正在加载歌词…");
+            lyricView.setLines(null);
+        }
+        if (playerLyric != null) playerLyric.setText("正在加载歌词…");
+        final Song target = song;
+        new Thread(new Runnable() {
+            public void run() {
+                List<LiteLyric.Line> parsed = new ArrayList<LiteLyric.Line>();
+                try {
+                    String[] raw = SourceHub.lyric(target);
+                    if (raw != null && raw.length > 0) {
+                        parsed = LiteLyric.parse(raw[0], raw.length > 1 ? raw[1] : null);
+                    }
+                } catch (Throwable ignored) { }
+                final List<LiteLyric.Line> result = parsed;
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (!key.equals(lyricKey)) return;
+                        lyricLines = result;
+                        if (lyricView != null) {
+                            lyricView.setEmptyText("暂无歌词");
+                            lyricView.setLines(result);
+                            if (service != null) lyricView.setPosition(service.getPosition());
+                        }
+                        if (playerLyric != null) {
+                            String line = currentLyricLine(service == null ? 0 : service.getPosition());
+                            playerLyric.setText(line.length() > 0 ? line
+                                    : (result.isEmpty() ? "暂无歌词" : "♪"));
+                        }
+                    }
+                });
+            }
+        }, "yumi-lite-lyric").start();
+    }
+
+    private String currentLyricLine(int pos) {
+        if (lyricLines == null || lyricLines.isEmpty()) return "";
+        int idx = LiteLyric.indexAt(lyricLines, pos);
+        if (idx < 0 || idx >= lyricLines.size()) return "";
+        return lyricLines.get(idx).text;
+    }
+
     private void refreshState() {
         if (playerOpen && playerOverlay == null) return;
         Song song = service == null ? null : service.getCurrent();
@@ -1765,6 +2290,14 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             playerFav.setImageBitmap(LiteIcons.icon(fav ? LiteIcons.HEART : LiteIcons.HEART_OUTLINE,
                     fav ? 0xFFFF6B81 : 0x88FFFFFF, dp(20)));
             playerQueueCount.setText("队列 " + service.getQueue().size());
+            updateLyricForSong(song);
+            if (lyricView != null) lyricView.setPosition(pos);
+            if (playerLyric != null) {
+                String line = currentLyricLine(pos);
+                if (line.length() > 0) playerLyric.setText(line);
+                else if (lyricLines != null && !lyricLines.isEmpty()) playerLyric.setText("♪");
+                else if (lyricLines != null) playerLyric.setText("暂无歌词");
+            }
             if (playerCover.getTag() == null || !String.valueOf(playerCover.getTag()).startsWith(
                     song.picUrl == null ? "" : song.picUrl)) {
                 playerCover.setTag(song.picUrl == null ? "" : song.picUrl);

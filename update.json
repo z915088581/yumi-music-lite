@@ -1,0 +1,8 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "url": "https://aka.doubaocdn.com/s/VN0PpMxria",
+  "size": 313788,
+  "md5": "9c27fcde78e871b26c457e1758bec545",
+  "notes": "修复推荐页：接入热门歌单与失败重试；补回歌词、音效、解灰和更新下载器。"
+}

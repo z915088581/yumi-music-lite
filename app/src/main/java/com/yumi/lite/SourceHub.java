@@ -25,7 +25,8 @@ import com.yumi.lite.model.Song;
 /**
  * 官方音源网关（App 内置版）。
  *
- * 只走五个平台的官方公开接口，不包含任何 SPlayer 中转 / UnblockNeteaseMusic 解灰逻辑。
+ * 五平台官方公开接口优先；网易云 VIP/版权受限时走可配置的
+ * UnblockNeteaseMusic 兼容服务或内置兜底线路，再跨源回退。
  * 设置里填了「自填接口」时优先走自建服务（与 Web / Windows 同一套 /api 协议），
  * 这样 Android 也能拿到五源聚合搜索与汽水搜索结果。
  */
@@ -62,6 +63,7 @@ public class SourceHub {
 
     private static volatile int pref = SRC_AUTO;
     private static volatile String customBase = "";
+    private static volatile String unblockBase = "";
 
     public static void setPref(int p) {
         if (p < 0 || p > SRC_CUSTOM) p = SRC_AUTO;
@@ -81,6 +83,21 @@ public class SourceHub {
 
     public static String getCustomBase() {
         return customBase;
+    }
+
+    public static void setUnblockBase(String base) {
+        String b = base == null ? "" : base.trim();
+        while (b.endsWith("/")) b = b.substring(0, b.length() - 1);
+        if (b.length() > 0 && !b.startsWith("http")) b = "http://" + b;
+        unblockBase = b;
+    }
+
+    public static String getUnblockBase() {
+        return unblockBase;
+    }
+
+    public static boolean hasUnblock() {
+        return unblockBase.length() > 0;
     }
 
     public static boolean hasCustom() {
@@ -400,6 +417,16 @@ public class SourceHub {
             first = e;
         }
 
+        // 解灰兜底：只对网易云生效，失败后再跨源
+        if ("netease".equals(song.source)) {
+            try {
+                String url = unlockNetease(song.playId(), levelIdx);
+                if (url != null && url.length() > 0) return url;
+            } catch (Exception e) {
+                if (first == null) first = e;
+            }
+        }
+
         // 跨源回退：用官方搜索按“歌名 + 歌手”在其它平台找同名曲
         Song matched = match(song);
         if (matched != null) {
@@ -438,6 +465,68 @@ public class SourceHub {
         }
         return prefUrl(u);
     }
+
+    /**
+     * 解灰：优先用户自建 UnblockNeteaseMusic 兼容服务，其次内置公开线路。
+     * 返回 null 表示所有线路都没有可用地址，不把失败当成功。
+     */
+    private static String unlockNetease(String id, int levelIdx) {
+        String level = levelName(levelIdx);
+        List<String> urls = new ArrayList<String>();
+        if (unblockBase.length() > 0) {
+            urls.add(unblockBase + "/song/url/v1?id=" + enc(id) + "&level=" + enc(level));
+            urls.add(unblockBase + "/song/url?id=" + enc(id) + "&level=" + enc(level));
+            urls.add(unblockBase + "/api/netease/song/url/v1?id=" + enc(id) + "&level=" + enc(level));
+        }
+        urls.add("https://splayer-music.pages.dev/api/netease/song/url/v1?id=" + enc(id) + "&level=" + enc(level));
+        urls.add("https://api.byfuns.top/1/?id=" + enc(id) + "&level=" + enc(level));
+        urls.add("https://oiapi.net/api/Music_163?id=" + enc(id));
+        urls.add("https://music-api.gdstudio.xyz/api.php?types=url&source=netease&id=" + enc(id) + "&br=320");
+        for (int i = 0; i < urls.size(); i++) {
+            try {
+                String text = Http.getStringFast(urls.get(i), 6500);
+                String u = parseUnblockUrl(text);
+                if (u.length() > 0) return prefUrl(u);
+            } catch (Throwable ignored) {
+                // 换下一条线路
+            }
+        }
+        return null;
+    }
+
+    private static String parseUnblockUrl(String text) {
+        if (text == null) return "";
+        String t = text.trim();
+        if (t.startsWith("http") && t.indexOf('\n') < 0 && t.length() < 2000) return t;
+        try {
+            JSONObject root = new JSONObject(t);
+            JSONArray data = root.optJSONArray("data");
+            if (data != null && data.length() > 0) {
+                JSONObject o = data.optJSONObject(0);
+                if (o != null) {
+                    if (isTrial(o)) return "";
+                    String u = o.optString("url", "");
+                    if (u.length() > 0) return u;
+                }
+            }
+            String u = root.optString("url", "");
+            if (u.length() > 0) return u;
+            JSONObject d = root.optJSONObject("data");
+            if (d != null) {
+                u = d.optString("url", "");
+                if (u.length() > 0) return u;
+            }
+        } catch (Throwable ignored) {
+            // 可能是纯文本
+        }
+        return "";
+    }
+
+    private static boolean isTrial(JSONObject o) {
+        Object trial = o.opt("freeTrialInfo");
+        return trial != null && !o.isNull("freeTrialInfo");
+    }
+
 
     private static String playKuwo(String rid) throws Exception {
         String url = KUWO_PLAY + "?type=convert_url&format=mp3&rid=MUSIC_"
