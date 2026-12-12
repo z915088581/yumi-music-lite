@@ -62,6 +62,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private int page = PAGE_HOME;
     private int libTab = 0;
     private String openPlaylist = "";
+    private LiteRecommend.Catalog pendingCatalog;
     private boolean playerOpen;
     private boolean queueOpen;
     private boolean draggingSeek;
@@ -123,6 +124,11 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             service.setEffect(effectMode);
             refreshMini();
             if (playerOpen) rebuildPlayer();
+            if (pendingCatalog != null) {
+                LiteRecommend.Catalog c = pendingCatalog;
+                pendingCatalog = null;
+                openCatalog(c);
+            }
         }
 
         public void onServiceDisconnected(ComponentName name) {
@@ -331,7 +337,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         item.setTag(new Object[]{ic, t, Integer.valueOf(target)});
         LiteKit.press(item);
         item.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showPage(target); }
+            public void onClick(View v) { openTab(target); }
         });
         navItems.add(item);
     }
@@ -370,7 +376,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         item.setTag(new Object[]{ic, t, Integer.valueOf(target)});
         LiteKit.press(item);
         item.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showPage(target); }
+            public void onClick(View v) { openTab(target); }
         });
         navItems.add(item);
     }
@@ -470,6 +476,12 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     }
 
     // ---------------- Page dispatch ----------------
+
+    private void openTab(int target) {
+        // 底部“我的”是回列表，不是重开当前歌单详情。
+        if (target == PAGE_MY) openPlaylist = "";
+        showPage(target);
+    }
 
     private void showPage(int p) {
         page = p;
@@ -983,6 +995,14 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
 
     private void openCatalog(final LiteRecommend.Catalog c) {
         if (c == null) return;
+        // 冷启动时 Service 可能还没绑定完；先记住这次点击，连上后自动继续，
+        // 否则用户点歌单只会看到“播放器还在准备”，看起来就是打不开。
+        if (service == null) {
+            pendingCatalog = c;
+            toast("播放器准备中，马上打开「" + c.name + "」");
+            return;
+        }
+        pendingCatalog = null;
         toast("正在载入「" + c.name + "」");
         new Thread(new Runnable() {
             public void run() {
@@ -990,7 +1010,11 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                     final List<Song> songs = LiteRecommend.playlistSongs(c.id);
                     ui.post(new Runnable() {
                         public void run() {
-                            if (service == null) { toast("播放器还在准备"); return; }
+                            if (service == null) {
+                                pendingCatalog = c;
+                                toast("播放器准备中，马上继续");
+                                return;
+                            }
                             if (songs == null || songs.isEmpty()) { toast("这个歌单没有歌曲"); return; }
                             service.playQueue(songs, 0);
                             openPlayer();

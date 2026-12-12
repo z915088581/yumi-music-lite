@@ -5,7 +5,7 @@ YUMI 的极简独立版：只保留听歌需要的基础功能，单独仓库、
 - 包名：`com.yumi.lite`，可与完整版共存安装
 - 最低系统：Android 4.2（API 17）
 - 目标系统：Android 7.0（API 24）
-- 当前版本：1.4.0
+- 当前版本：1.4.1
 
 ![1.4.0 封面优先设计稿](docs/cover-first.png)
 
@@ -85,12 +85,12 @@ cp keystore.properties.example keystore.properties
 
 ```json
 {
-  "versionCode": 5,
-  "versionName": "1.4.0",
-  "url": "https://example.com/YUMI_Lite_v1.4.0.apk",
-  "size": 317479,
+  "versionCode": 6,
+  "versionName": "1.4.1",
+  "url": "https://example.com/YUMI_Lite_v1.4.1.apk",
+  "size": 317715,
   "md5": "...",
-  "notes": "封面优先重设计：三格 Dock、我的曲库合并、首页大封面"
+  "notes": "修复歌单点击与歌单详情返回"
 }
 ```
 

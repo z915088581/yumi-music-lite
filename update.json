@@ -1,8 +1,8 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4.0",
-  "url": "https://github.com/z915088581/yumi-music-lite/releases/download/v1.4.0/YUMI_Lite_v1.4.0.apk",
-  "size": 317479,
-  "md5": "df28d0e02ff6cbb12d840919cf32d6d3",
-  "notes": "封面优先重设计：三格 Dock、我的曲库合并、首页大封面；保留音效、歌词、解灰与更新下载器。"
+  "versionCode": 6,
+  "versionName": "1.4.1",
+  "url": "https://github.com/z915088581/yumi-music-lite/releases/download/v1.4.1/YUMI_Lite_v1.4.1.apk",
+  "size": 317715,
+  "md5": "8e39ef338553aaa870f23f73336d3496",
+  "notes": "修复歌单点击：播放器未就绪时自动排队继续；从歌单详情点“我的”可回到曲库列表。"
 }
