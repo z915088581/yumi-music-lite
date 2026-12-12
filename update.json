@@ -1,8 +1,8 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
-  "url": "https://aka.doubaocdn.com/s/9uecB62kMO",
-  "size": 314469,
-  "md5": "4407341ac3cf2a54de05aea719e9da04",
-  "notes": "手机端底部导航改为悬浮 Dock，加入“我的曲库”常驻入口；曲库标题、迷你播放器提示与 Dock 选中态同步调整。"
+  "versionCode": 4,
+  "versionName": "1.3.0",
+  "url": "https://aka.doubaocdn.com/s/JBRLhhysQv",
+  "size": 315366,
+  "md5": "39b119ee709051958786f3716b75cfef",
+  "notes": "重新设计手机端 Dock 与“我的曲库”：紧凑悬浮玻璃 Dock、顶边高光、图标选中态；曲库改为分段标签、玻璃空态与卡片式歌单。"
 }

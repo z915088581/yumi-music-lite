@@ -28,6 +28,8 @@ public final class LiteUpdate {
             "https://cdn.jsdelivr.net/gh/z915088581/yumi-music-lite@master/stable.json";
     public static final String MANIFEST_ALT =
             "https://raw.githubusercontent.com/z915088581/yumi-music-lite/master/stable.json";
+    public static final String MANIFEST_GITHUB =
+            "https://github.com/z915088581/yumi-music-lite/raw/master/stable.json";
     private static final String APK_NAME = "yumi-lite-update.apk";
 
     public interface CheckCallback {
@@ -62,7 +64,7 @@ public final class LiteUpdate {
             public void run() {
                 Info best = null;
                 String err = null;
-                String[] urls = {MANIFEST_ALT, MANIFEST};
+                String[] urls = {MANIFEST_GITHUB, MANIFEST_ALT, MANIFEST};
                 String bust = "?t=" + System.currentTimeMillis();
                 for (int i = 0; i < urls.length; i++) {
                     try {
