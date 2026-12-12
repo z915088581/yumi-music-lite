@@ -1,8 +1,8 @@
 {
-  "versionCode": 4,
-  "versionName": "1.3.0",
-  "url": "https://aka.doubaocdn.com/s/JBRLhhysQv",
-  "size": 315366,
-  "md5": "39b119ee709051958786f3716b75cfef",
-  "notes": "重新设计手机端 Dock 与“我的曲库”：紧凑悬浮玻璃 Dock、顶边高光、图标选中态；曲库改为分段标签、玻璃空态与卡片式歌单。"
+  "versionCode": 5,
+  "versionName": "1.4.0",
+  "url": "https://github.com/z915088581/yumi-music-lite/releases/download/v1.4.0/YUMI_Lite_v1.4.0.apk",
+  "size": 317479,
+  "md5": "df28d0e02ff6cbb12d840919cf32d6d3",
+  "notes": "封面优先重设计：三格 Dock、我的曲库合并、首页大封面；保留音效、歌词、解灰与更新下载器。"
 }

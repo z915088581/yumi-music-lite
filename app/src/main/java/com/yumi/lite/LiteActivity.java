@@ -27,6 +27,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -42,11 +43,12 @@ import com.yumi.lite.store.RecentlyStore;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 极简版单 Activity：四个页面 + 全屏播放页 + 队列抽屉。 */
+/** 极简版单 Activity：推荐 / 搜索 / 我的 三页 + 全屏播放页 + 队列抽屉。 */
 public class LiteActivity extends Activity implements LitePlayerService.Listener {
     private static final int PAGE_HOME = 0;
     private static final int PAGE_SEARCH = 1;
-    private static final int PAGE_LIBRARY = 2;
+    private static final int PAGE_MY = 2;
+    private static final int PAGE_LIBRARY = PAGE_MY; // 兼容旧入口：曲库已并入“我的”
     private static final int PAGE_SETTINGS = 3;
 
     private static final String PREFS = "yumi_lite";
@@ -192,7 +194,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         rail.setBackgroundColor(0x66070A0E);
         shell.addView(rail, new LinearLayout.LayoutParams(dp(88), ViewGroup.LayoutParams.MATCH_PARENT));
 
-        TextView logo = LiteKit.bold(this, "Y", 25, 0xFF06272B);
+        TextView logo = LiteKit.bold(this, "Y", 25, LiteKit.ACCENT_DARK);
         logo.setGravity(Gravity.CENTER);
         logo.setBackground(LiteKit.round(LiteKit.ACCENT, dp(13)));
         rail.addView(logo, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -214,11 +216,10 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         navBar = nav;
         addNavItem(nav, "推荐", LiteIcons.HOME, PAGE_HOME, true);
         addNavItem(nav, "搜索", LiteIcons.SEARCH, PAGE_SEARCH, true);
-        addNavItem(nav, "曲库", LiteIcons.PLAYLIST, PAGE_LIBRARY, true);
+        addNavItem(nav, "我的", LiteIcons.MINE, PAGE_MY, true);
 
         View flex = new View(this);
         rail.addView(flex, new LinearLayout.LayoutParams(1, 0, 1f));
-        addNavItem(nav, "设置", LiteIcons.SETTINGS, PAGE_SETTINGS, true);
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -229,37 +230,45 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         pageHost = new FrameLayout(this);
         content.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        content.addView(buildMini(), new LinearLayout.LayoutParams(
+        View carMini = buildMini();
+        carMini.setBackgroundColor(0xE60C1117);
+        carMini.setPadding(dp(18), dp(7), dp(18), dp(7));
+        content.addView(carMini, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(70)));
     }
 
     private void buildPhoneShell() {
         shell.setOrientation(LinearLayout.VERTICAL);
-        shell.addView(buildTopbar(), new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+        topbar = null;
+        pageTitle = null;
+        pageSubtitle = null;
+
         pageHost = new FrameLayout(this);
         shell.addView(pageHost, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
         FrameLayout miniHost = new FrameLayout(this);
         this.miniHost = miniHost;
         miniHost.setVisibility(View.GONE);
-        miniHost.setPadding(dp(12), dp(2), dp(12), dp(2));
+        miniHost.setPadding(dp(14), dp(2), dp(14), dp(2));
         View phoneMini = buildMini();
-        phoneMini.setBackground(LiteKit.glass(this, 26, dp(20)));
-        if (android.os.Build.VERSION.SDK_INT >= 21) phoneMini.setElevation(dp(7));
+        phoneMini.setPadding(dp(12), dp(5), dp(10), dp(5));
+        phoneMini.setBackground(LiteKit.glass(this, 54, dp(18)));
+        if (android.os.Build.VERSION.SDK_INT >= 21) phoneMini.setElevation(dp(8));
         FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(62), Gravity.BOTTOM);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54), Gravity.BOTTOM);
         miniHost.addView(phoneMini, mlp);
         shell.addView(miniHost, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(60)));
+
         FrameLayout dockHost = new FrameLayout(this);
-        dockHost.setPadding(dp(12), dp(4), dp(12), dp(8));
+        dockHost.setPadding(dp(14), dp(2), dp(14), dp(10));
         FrameLayout dockShell = new FrameLayout(this);
-        GradientDrawable dockBase = LiteKit.glass(this, 38, dp(24));
+        GradientDrawable dockBase = LiteKit.glass(this, 42, dp(22));
         GradientDrawable dockRim = new GradientDrawable();
         dockRim.setColor(0);
-        dockRim.setCornerRadius(dp(24));
-        dockRim.setStroke(dp(1), 0x242FC6C6);
+        dockRim.setCornerRadius(dp(22));
+        dockRim.setStroke(dp(1), 0x1CFFFFFF);
         dockShell.setBackground(new android.graphics.drawable.LayerDrawable(
                 new android.graphics.drawable.Drawable[]{dockBase, dockRim}));
         if (android.os.Build.VERSION.SDK_INT >= 21) dockShell.setElevation(dp(12));
@@ -267,20 +276,19 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         navBar = new LinearLayout(this);
         navBar.setOrientation(LinearLayout.HORIZONTAL);
         navBar.setGravity(Gravity.CENTER);
-        navBar.setPadding(dp(6), dp(5), dp(6), dp(5));
-        int dockAvail = getResources().getDisplayMetrics().widthPixels - dp(36);
-        dockItemWidth = Math.min(dp(62), dockAvail / 4);
+        navBar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        int dockAvail = getResources().getDisplayMetrics().widthPixels - dp(28);
+        dockItemWidth = Math.min(dp(104), dockAvail / 3);
         addDockItem(navBar, "推荐", LiteIcons.HOME, PAGE_HOME);
         addDockItem(navBar, "搜索", LiteIcons.SEARCH, PAGE_SEARCH);
-        addDockItem(navBar, "我的曲库", LiteIcons.PLAYLIST, PAGE_LIBRARY);
-        addDockItem(navBar, "设置", LiteIcons.SETTINGS, PAGE_SETTINGS);
+        addDockItem(navBar, "我的", LiteIcons.MINE, PAGE_MY);
         dockShell.addView(navBar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View sheen = new View(this);
         GradientDrawable sheenBg = new GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
-                new int[]{0x00FFFFFF, 0x38FFFFFF, 0x00FFFFFF});
+                new int[]{0x00FFFFFF, 0x30FFFFFF, 0x00FFFFFF});
         sheenBg.setCornerRadius(dp(1));
         sheen.setBackground(sheenBg);
         FrameLayout.LayoutParams shlp = new FrameLayout.LayoutParams(
@@ -293,26 +301,26 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
-        dlp.bottomMargin = dp(3);
+        dlp.bottomMargin = dp(2);
         dockHost.addView(dockShell, dlp);
         dockShell.setAlpha(0f);
         dockShell.setTranslationY(dp(12));
         dockShell.animate().alpha(1f).translationY(0f).setDuration(280).start();
         shell.addView(dockHost, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(82)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(78)));
     }
 
     private void addDockItem(LinearLayout parent, String label, int iconType, final int target) {
         final LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER);
-        item.setPadding(dp(3), dp(4), dp(3), dp(3));
+        item.setPadding(dp(4), dp(3), dp(4), dp(2));
         parent.addView(item, new LinearLayout.LayoutParams(
-                dockItemWidth > 0 ? dockItemWidth : dp(62), dp(56)));
+                dockItemWidth > 0 ? dockItemWidth : dp(96), dp(58)));
         ImageView ic = LiteKit.icon(this, iconType, LiteKit.DIM, 20);
-        ic.setPadding(dp(8), dp(8), dp(8), dp(8));
-        ic.setBackground(LiteKit.round(0x0AFFFFFF, dp(12)));
-        item.addView(ic, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        ic.setPadding(dp(7), dp(7), dp(7), dp(7));
+        ic.setBackground(LiteKit.round(0x00000000, dp(17)));
+        item.addView(ic, new LinearLayout.LayoutParams(dp(34), dp(34)));
         TextView t = LiteKit.text(this, label, 8.5f, LiteKit.DIM);
         t.setGravity(Gravity.CENTER);
         t.setSingleLine(true);
@@ -396,6 +404,17 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(dp(34), dp(34));
         slp.leftMargin = dp(8);
         topbar.addView(search, slp);
+
+        ImageView gear = LiteKit.icon(this, LiteIcons.GEAR, LiteKit.DIM, 17);
+        gear.setPadding(dp(8), dp(8), dp(8), dp(8));
+        gear.setBackground(LiteKit.glassSoft(this, dp(17)));
+        LiteKit.press(gear);
+        gear.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showPage(PAGE_SETTINGS); }
+        });
+        LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        glp.leftMargin = dp(7);
+        topbar.addView(gear, glp);
         return topbar;
     }
 
@@ -403,45 +422,45 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         mini = new LinearLayout(this);
         mini.setOrientation(LinearLayout.HORIZONTAL);
         mini.setGravity(Gravity.CENTER_VERTICAL);
-        mini.setPadding(dp(18), dp(7), dp(18), dp(7));
-        mini.setBackgroundColor(0xCC0C1117);
+        mini.setPadding(dp(12), dp(5), dp(10), dp(5));
+        mini.setBackgroundColor(0x00000000);
         mini.setVisibility(View.GONE);
 
         miniCover = new ImageView(this);
         miniCover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        miniCover.setImageBitmap(LiteKit.placeholder(this, dp(46)));
-        mini.addView(miniCover, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        miniCover.setImageBitmap(LiteKit.placeholder(this, dp(40)));
+        mini.addView(miniCover, new LinearLayout.LayoutParams(dp(40), dp(40)));
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        ilp.leftMargin = dp(11);
+        ilp.leftMargin = dp(10);
         mini.addView(info, ilp);
-        miniTitle = LiteKit.bold(this, "还没有播放", 13, LiteKit.TEXT);
-        miniArtist = LiteKit.text(this, "从搜索或我的曲库开始", 10, LiteKit.WEAK);
+        miniTitle = LiteKit.bold(this, "还没有播放", 12.5f, LiteKit.TEXT);
+        miniArtist = LiteKit.text(this, "从搜索或我的曲库开始", 9.5f, LiteKit.WEAK);
         info.addView(miniTitle);
         info.addView(miniArtist);
 
-        miniPlay = LiteKit.icon(this, LiteIcons.PLAY, LiteKit.TEXT, 20);
-        miniPlay.setPadding(dp(9), dp(9), dp(9), dp(9));
-        miniPlay.setBackground(LiteKit.round(0x1FFFFFFF, dp(20)));
+        miniPlay = LiteKit.icon(this, LiteIcons.PLAY, LiteKit.TEXT, 18);
+        miniPlay.setPadding(dp(8), dp(8), dp(8), dp(8));
+        miniPlay.setBackground(LiteKit.round(0x1FFFFFFF, dp(17)));
         LiteKit.press(miniPlay);
         miniPlay.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { if (service != null) service.toggle(); }
         });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        plp.leftMargin = dp(6);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        plp.leftMargin = dp(4);
         mini.addView(miniPlay, plp);
 
-        ImageView next = LiteKit.icon(this, LiteIcons.NEXT, LiteKit.DIM, 18);
-        next.setPadding(dp(8), dp(8), dp(8), dp(8));
+        ImageView next = LiteKit.icon(this, LiteIcons.NEXT, LiteKit.DIM, 17);
+        next.setPadding(dp(7), dp(7), dp(7), dp(7));
         LiteKit.press(next);
         next.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { if (service != null) service.next(false); }
         });
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        nlp.leftMargin = dp(2);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(dp(30), dp(30));
+        nlp.leftMargin = dp(1);
         mini.addView(next, nlp);
 
         mini.setOnClickListener(new View.OnClickListener() {
@@ -455,18 +474,20 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private void showPage(int p) {
         page = p;
         if (p != PAGE_LIBRARY) openPlaylist = "";
-        if (p == PAGE_HOME) {
-            pageTitle.setText("推荐");
-            pageSubtitle.setText("轻一点，听得更久");
-        } else if (p == PAGE_SEARCH) {
-            pageTitle.setText("搜索");
-            pageSubtitle.setText("网易云 / 酷狗 / 酷我 / QQ / 汽水");
-        } else if (p == PAGE_LIBRARY) {
-            pageTitle.setText("我的曲库");
-            pageSubtitle.setText("收藏、最近与歌单");
-        } else {
-            pageTitle.setText("设置");
-            pageSubtitle.setText("基础、显示与云同步");
+        if (pageTitle != null) {
+            if (p == PAGE_HOME) {
+                pageTitle.setText("推荐");
+                pageSubtitle.setText("轻一点，听得更久");
+            } else if (p == PAGE_SEARCH) {
+                pageTitle.setText("搜索");
+                pageSubtitle.setText("网易云 / 酷狗 / 酷我 / QQ / 汽水");
+            } else if (p == PAGE_LIBRARY) {
+                pageTitle.setText("我的");
+                pageSubtitle.setText("曲库、收藏与云同步");
+            } else {
+                pageTitle.setText("设置");
+                pageSubtitle.setText("基础、显示与云同步");
+            }
         }
         updateNav();
         if (pageHost == null) return;
@@ -474,7 +495,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         View v;
         if (p == PAGE_HOME) v = buildHome();
         else if (p == PAGE_SEARCH) v = buildSearch();
-        else if (p == PAGE_LIBRARY) v = buildLibrary();
+        else if (p == PAGE_LIBRARY) v = buildMy();
         else v = buildSettings();
         pageHost.addView(v, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -489,18 +510,21 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             ImageView ic = (ImageView) tag[0];
             TextView t = (TextView) tag[1];
             int target = ((Integer) tag[2]).intValue();
-            boolean on = target == page;
-            ic.setImageBitmap(LiteIcons.icon(target == PAGE_HOME ? LiteIcons.HOME
-                            : target == PAGE_SEARCH ? LiteIcons.SEARCH
-                            : target == PAGE_LIBRARY ? LiteIcons.PLAYLIST : LiteIcons.SETTINGS,
-                    on ? LiteKit.ACCENT : LiteKit.DIM, dp(car() ? 21 : 20)));
-            t.setTextColor(on ? LiteKit.ACCENT : LiteKit.DIM);
+            boolean on = target == page || (page == PAGE_SETTINGS && target == PAGE_MY);
+            int iconType = target == PAGE_HOME ? LiteIcons.HOME
+                    : target == PAGE_SEARCH ? LiteIcons.SEARCH : LiteIcons.MINE;
             if (car()) {
-                item.setBackground(on ? LiteKit.round(0x222FC6C6, dp(12)) : null);
+                ic.setImageBitmap(LiteIcons.icon(iconType, on ? LiteKit.ACCENT : LiteKit.DIM,
+                        dp(21)));
+                t.setTextColor(on ? LiteKit.ACCENT : LiteKit.DIM);
+                item.setBackground(on ? LiteKit.round(0x1FD8FF57, dp(12)) : null);
             } else {
-                ic.setBackground(on ? LiteKit.round(0x332FC6C6, dp(12))
-                        : LiteKit.round(0x0AFFFFFF, dp(12)));
-                item.setBackground(on ? LiteKit.round(0x10FFFFFF, dp(16)) : null);
+                ic.setImageBitmap(LiteIcons.icon(iconType,
+                        on ? LiteKit.ACCENT_DARK : LiteKit.DIM, dp(20)));
+                ic.setBackground(on ? LiteKit.round(LiteKit.ACCENT, dp(17))
+                        : LiteKit.round(0x00000000, dp(17)));
+                t.setTextColor(on ? LiteKit.ACCENT : LiteKit.DIM);
+                item.setBackground(null);
             }
         }
     }
@@ -515,10 +539,102 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private LinearLayout pageBody(ScrollView sv) {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(dp(car() ? 24 : 18), dp(10), dp(car() ? 24 : 18), dp(34));
+        body.setPadding(dp(car() ? 24 : 20), dp(car() ? 10 : 6),
+                dp(car() ? 24 : 20), dp(car() ? 34 : 24));
         sv.addView(body, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return body;
+    }
+
+    /** 封面优先版的品牌行：左侧一个小荧光点，右侧只留一个必要入口。 */
+    private LinearLayout brandLine(boolean search, boolean gear) {
+        LinearLayout row = LiteKit.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(3), 0, dp(10));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View dot = new View(this);
+        dot.setBackground(LiteKit.round(LiteKit.ACCENT, dp(3)));
+        row.addView(dot, new LinearLayout.LayoutParams(dp(6), dp(6)));
+
+        TextView yumi = LiteKit.bold(this, "YUMI", 13, LiteKit.TEXT);
+        LinearLayout.LayoutParams ylp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ylp.leftMargin = dp(7);
+        row.addView(yumi, ylp);
+
+        TextView lite = LiteKit.text(this, "LITE  " + LiteUpdate.currentLabel(), 8.5f, LiteKit.WEAK);
+        LiteKit.spacing(lite, 0.16f);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.leftMargin = dp(7);
+        row.addView(lite, llp);
+
+        View flex = new View(this);
+        row.addView(flex, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        if (search) {
+            ImageView s = roundIcon(LiteIcons.SEARCH, LiteKit.TEXT, 17);
+            s.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { showPage(PAGE_SEARCH); }
+            });
+            row.addView(s, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        }
+        if (gear) {
+            ImageView g = roundIcon(LiteIcons.GEAR, LiteKit.DIM, 17);
+            LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            glp.leftMargin = search ? dp(7) : 0;
+            g.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { showPage(PAGE_SETTINGS); }
+            });
+            row.addView(g, glp);
+        }
+        return row;
+    }
+
+    private ImageView roundIcon(int type, int color, float sizeDp) {
+        ImageView iv = LiteKit.icon(this, type, color, sizeDp);
+        iv.setPadding(dp(8), dp(8), dp(8), dp(8));
+        iv.setBackground(LiteKit.glassSoft(this, dp(17)));
+        LiteKit.press(iv);
+        return iv;
+    }
+
+    private LinearLayout pageHeading(String title, String sub) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, dp(4), 0, dp(2));
+        box.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView h = LiteKit.bold(this, title, car() ? 24 : 29, LiteKit.TEXT);
+        box.addView(h);
+        if (sub != null && sub.length() > 0) {
+            TextView s = LiteKit.text(this, sub, 10.5f, LiteKit.DIM);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(4);
+            box.addView(s, slp);
+        }
+        return box;
+    }
+
+    private LinearLayout backHeading(String title, String sub) {
+        LinearLayout row = LiteKit.row(this);
+        row.setPadding(0, dp(3), 0, dp(2));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ImageView back = roundIcon(LiteIcons.BACK, LiteKit.TEXT, 18);
+        back.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { showPage(PAGE_MY); }
+        });
+        row.addView(back, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        LinearLayout titleBox = pageHeading(title, sub);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.leftMargin = dp(12);
+        row.addView(titleBox, tlp);
+        return row;
     }
 
     private View card(int radius) {
@@ -557,7 +673,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     }
 
     private TextView pill(String text, boolean on, View.OnClickListener l) {
-        TextView t = LiteKit.text(this, text, 11, on ? 0xFF06272B : LiteKit.DIM);
+        TextView t = LiteKit.text(this, text, 11, on ? LiteKit.ACCENT_DARK : LiteKit.DIM);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(12), dp(7), dp(12), dp(7));
         t.setBackground(on ? LiteKit.round(LiteKit.ACCENT, dp(16))
@@ -584,7 +700,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         FrameLayout iconWrap = new FrameLayout(this);
         GradientDrawable iconBg = LiteKit.glassSoft(this, dp(24));
         iconWrap.setBackground(iconBg);
-        ImageView note = LiteKit.icon(this, LiteIcons.NOTE, 0xCC2FC6C6, 28);
+        ImageView note = LiteKit.icon(this, LiteIcons.NOTE, 0xCCD8FF57, 28);
         FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(dp(30), dp(30),
                 Gravity.CENTER);
         iconWrap.addView(note, nlp);
@@ -618,126 +734,31 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         ScrollView sv = scrollPage();
         LinearLayout body = pageBody(sv);
 
-        LinearLayout hero = new LinearLayout(this);
-        hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setPadding(dp(22), dp(20), dp(22), dp(20));
-        GradientDrawable hg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0x332FC6C6, 0x1411171F, 0x0A07090C});
-        hg.setCornerRadius(dp(22));
-        hg.setStroke(dp(1), 0x2A2FC6C6);
-        hero.setBackground(hg);
-        body.addView(hero, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView kicker = LiteKit.text(this, "YUMI LITE  ·  极简版", 9.5f, 0xFF73E7E4);
-        LiteKit.spacing(kicker, 0.14f);
-        hero.addView(kicker);
-        TextView title = LiteKit.bold(this, "轻一点，听得更久", 27, LiteKit.TEXT);
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.topMargin = dp(8);
-        hero.addView(title, tlp);
-        TextView sub = LiteKit.text(this, "搜索播放、歌词音效、手机/车机双布局、云同步。\n保留更新下载器，去掉主题商店和层层叠叠的入口。",
-                11.5f, LiteKit.DIM);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(7);
-        hero.addView(sub, slp);
-
-        LinearLayout btns = LiteKit.row(this);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = dp(16);
-        hero.addView(btns, blp);
-        TextView search = LiteKit.bold(this, "搜索音乐", 12, 0xFF06272B);
-        search.setGravity(Gravity.CENTER);
-        search.setPadding(dp(16), dp(10), dp(16), dp(10));
-        search.setBackground(LiteKit.round(LiteKit.ACCENT, dp(20)));
-        LiteKit.press(search);
-        search.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { showPage(PAGE_SEARCH); }
-        });
-        btns.addView(search);
-        TextView play = LiteKit.bold(this, "继续播放", 12, LiteKit.TEXT);
-        play.setGravity(Gravity.CENTER);
-        play.setPadding(dp(16), dp(10), dp(16), dp(10));
-        play.setBackground(LiteKit.round(0x1FFFFFFF, dp(20)));
-        LiteKit.press(play);
-        play.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { openPlayerOrPlay(); }
-        });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        plp.leftMargin = dp(9);
-        btns.addView(play, plp);
-
-        LinearLayout stats = LiteKit.row(this);
-        LinearLayout.LayoutParams stlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        stlp.topMargin = dp(16);
-        body.addView(stats, stlp);
-        final FavoritesStore fav = new FavoritesStore(this);
-        final RecentlyStore recent = new RecentlyStore(this);
-        final PlaylistStore playlists = new PlaylistStore(this);
-        addStat(stats, String.valueOf(fav.getAll().size()), "收藏", PAGE_LIBRARY, 0);
-        addStat(stats, String.valueOf(recent.getAll().size()), "最近", PAGE_LIBRARY, 1);
-        addStat(stats, String.valueOf(playlists.names().size()), "歌单", PAGE_LIBRARY, 2);
+        if (!car()) {
+            body.addView(brandLine(true, false));
+            body.addView(pageHeading("推荐", "轻一点，听得更久"));
+        }
 
         LinearLayout recHead = LiteKit.row(this);
         recHead.setGravity(Gravity.CENTER_VERTICAL);
-        recHead.addView(section("为你推荐"), new LinearLayout.LayoutParams(0,
+        TextView label = LiteKit.bold(this, "为你推荐", 12.5f, LiteKit.TEXT);
+        recHead.addView(label, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         recHead.addView(pill("换一批", false, new View.OnClickListener() {
             public void onClick(View v) { loadRecommend(true); }
         }));
         LinearLayout.LayoutParams rhlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rhlp.topMargin = dp(22);
+        rhlp.topMargin = dp(car() ? 4 : 16);
         body.addView(recHead, rhlp);
+
         recommendBox = new LinearLayout(this);
         recommendBox.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rblp.topMargin = dp(8);
+        rblp.topMargin = dp(10);
         body.addView(recommendBox, rblp);
         loadRecommend(false);
-
-        List<Song> recentList = recent.getAll();
-        List<Song> favList = fav.getAll();
-
-        LinearLayout rh = LiteKit.row(this);
-        rh.addView(section("最近播放"), new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        rh.addView(action("全部", new View.OnClickListener() {
-            public void onClick(View v) { libTab = 1; showPage(PAGE_LIBRARY); }
-        }));
-        body.addView(rh);
-        if (recentList.isEmpty()) {
-            emptyState(body, "还没有播放记录", "搜索一首歌，或从收藏里挑一首");
-        } else {
-            int n = Math.min(4, recentList.size());
-            for (int i = 0; i < n; i++) {
-                body.addView(songRow(recentList.get(i), recentList, i));
-                if (i < n - 1) body.addView(divider());
-            }
-        }
-
-        LinearLayout fh = LiteKit.row(this);
-        fh.addView(section("我的收藏"), new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        fh.addView(action("全部", new View.OnClickListener() {
-            public void onClick(View v) { libTab = 0; showPage(PAGE_LIBRARY); }
-        }));
-        body.addView(fh);
-        if (favList.isEmpty()) {
-            emptyState(body, "收藏夹是空的", "在播放页点一下爱心，就会出现在这里");
-        } else {
-            int n = Math.min(4, favList.size());
-            for (int i = 0; i < n; i++) {
-                body.addView(songRow(favList.get(i), favList, i));
-                if (i < n - 1) body.addView(divider());
-            }
-        }
         return sv;
     }
 
@@ -826,60 +847,138 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             showRecommendError("没有返回歌单");
             return;
         }
-        int cols = car() ? 3 : 2;
-        for (int i = 0; i < list.size(); i += cols) {
-            LinearLayout row = LiteKit.row(this);
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.topMargin = i == 0 ? 0 : dp(9);
-            recommendBox.addView(row, rlp);
-            for (int j = 0; j < cols; j++) {
-                int idx = i + j;
-                if (idx >= list.size()) {
-                    View spacer = new View(this);
-                    LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, 1, 1f);
-                    sp.leftMargin = dp(4);
-                    sp.rightMargin = dp(4);
-                    row.addView(spacer, sp);
-                    continue;
-                }
-                View card = recommendCard(list.get(idx));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                lp.leftMargin = dp(4);
-                lp.rightMargin = dp(4);
-                row.addView(card, lp);
-            }
+
+        final LiteRecommend.Catalog hero = list.get(0);
+        recommendBox.addView(recommendHero(hero), new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(car() ? 190 : 268)));
+
+        LinearLayout head = LiteKit.row(this);
+        TextView label = LiteKit.bold(this, "接下来", 12.5f, LiteKit.TEXT);
+        head.addView(label, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(action("换一批", new View.OnClickListener() {
+            public void onClick(View v) { loadRecommend(true); }
+        }));
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = dp(16);
+        recommendBox.addView(head, hlp);
+
+        int count = Math.min(car() ? 5 : 4, list.size() - 1);
+        for (int i = 1; i <= count; i++) {
+            recommendBox.addView(catalogRow(list.get(i)));
+            if (i < count) recommendBox.addView(divider());
         }
     }
 
-    private View recommendCard(final LiteRecommend.Catalog c) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(8), dp(8), dp(8), dp(9));
-        card.setBackground(LiteKit.glassSoft(this, dp(16)));
+    private View recommendHero(final LiteRecommend.Catalog c) {
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackground(LiteKit.round(0xFF10151B, dp(24)));
+
         ImageView cover = new ImageView(this);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        cover.setImageBitmap(LiteKit.placeholder(this, dp(80)));
-        card.addView(cover, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(car() ? 104 : 124)));
-        LiteArt.load(cover, c.picUrl, dp(car() ? 104 : 124), dp(10));
-        TextView name = LiteKit.bold(this, safe(c.name), 11.5f, LiteKit.TEXT);
+        cover.setImageBitmap(LiteKit.placeholder(this, dp(360)));
+        frame.addView(cover, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        LiteArt.load(cover, c.picUrl, dp(car() ? 520 : 380), dp(24));
+
+        View shade = new View(this);
+        GradientDrawable sg = new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xF207090C, 0xB307090C, 0x2207090C, 0x0007090C});
+        sg.setCornerRadius(dp(24));
+        shade.setBackground(sg);
+        frame.addView(shade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout top = LiteKit.row(this);
+        top.setPadding(dp(16), dp(14), dp(16), 0);
+        TextView badge = LiteKit.bold(this, "YUMI PICK", 8.5f, LiteKit.ACCENT);
+        LiteKit.spacing(badge, 0.16f);
+        badge.setPadding(dp(9), dp(5), dp(9), dp(5));
+        badge.setBackground(LiteKit.round(0xCC0A0D10, dp(11)));
+        top.addView(badge);
+        View flex = new View(this);
+        top.addView(flex, new LinearLayout.LayoutParams(0, 1, 1f));
+        TextView count = LiteKit.text(this, c.trackCount + " 首", 9.5f, 0xCCFFFFFF);
+        top.addView(count);
+        frame.addView(top, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP));
+
+        LinearLayout bottom = LiteKit.row(this);
+        bottom.setGravity(Gravity.CENTER_VERTICAL);
+        bottom.setPadding(dp(18), 0, dp(16), dp(16));
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        TextView name = LiteKit.bold(this, safe(c.name), car() ? 19 : 22, LiteKit.TEXT);
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        nlp.topMargin = dp(7);
-        card.addView(name, nlp);
-        TextView desc = LiteKit.text(this, safe(c.desc), 9, LiteKit.WEAK);
+        info.addView(name);
+        TextView desc = LiteKit.text(this, safe(c.desc), 10, 0xCCD7E0E8);
         desc.setSingleLine(true);
         desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        card.addView(desc);
-        LiteKit.press(card);
-        card.setOnClickListener(new View.OnClickListener() {
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dlp.topMargin = dp(4);
+        info.addView(desc, dlp);
+        bottom.addView(info, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final ImageView play = LiteKit.icon(this, LiteIcons.PLAY, LiteKit.ACCENT_DARK, 20);
+        play.setPadding(dp(10), dp(10), dp(10), dp(10));
+        play.setBackground(LiteKit.round(LiteKit.ACCENT, dp(22)));
+        LiteKit.press(play);
+        play.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) { openCatalog(c); }
         });
-        return card;
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        plp.leftMargin = dp(12);
+        bottom.addView(play, plp);
+        frame.addView(bottom, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM));
+
+        LiteKit.press(frame);
+        frame.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openCatalog(c); }
+        });
+        return frame;
+    }
+
+    private View catalogRow(final LiteRecommend.Catalog c) {
+        LinearLayout row = LiteKit.row(this);
+        row.setPadding(dp(2), dp(9), dp(2), dp(9));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ImageView cover = new ImageView(this);
+        cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        cover.setImageBitmap(LiteKit.placeholder(this, dp(44)));
+        row.addView(cover, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LiteArt.load(cover, c.picUrl, dp(44), dp(10));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.leftMargin = dp(11);
+        row.addView(info, ilp);
+        TextView name = LiteKit.bold(this, safe(c.name), 12.5f, LiteKit.TEXT);
+        name.setSingleLine(true);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(name);
+        TextView desc = LiteKit.text(this, safe(c.desc), 9.5f, LiteKit.WEAK);
+        desc.setSingleLine(true);
+        desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        info.addView(desc);
+
+        ImageView more = LiteKit.icon(this, LiteIcons.CHEVRON, LiteKit.WEAK, 16);
+        row.addView(more, new LinearLayout.LayoutParams(dp(26), dp(26)));
+        LiteKit.press(row);
+        row.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { openCatalog(c); }
+        });
+        return row;
     }
 
     private void openCatalog(final LiteRecommend.Catalog c) {
@@ -914,6 +1013,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(6), dp(7), dp(4), dp(7));
         row.setBackgroundColor(Color.TRANSPARENT);
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         ImageView cover = new ImageView(this);
         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -984,6 +1085,9 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private View buildSearch() {
         ScrollView sv = scrollPage();
         LinearLayout body = pageBody(sv);
+        if (!car()) {
+            body.addView(pageHeading("搜索", "网易云 / 酷狗 / 酷我 / QQ / 汽水"));
+        }
 
         LinearLayout bar = LiteKit.row(this);
         bar.setBackground(LiteKit.glass(this, 0x18, dp(18)));
@@ -1000,14 +1104,16 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         input.setPadding(dp(4), dp(9), dp(4), dp(9));
         bar.addView(input, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView go = LiteKit.bold(this, "搜索", 11.5f, 0xFF06272B);
+        final TextView go = LiteKit.bold(this, "搜索", 11.5f, LiteKit.ACCENT_DARK);
         go.setGravity(Gravity.CENTER);
         go.setPadding(dp(14), dp(9), dp(14), dp(9));
         go.setBackground(LiteKit.round(LiteKit.ACCENT, dp(16)));
         LiteKit.press(go);
         bar.addView(go);
-        body.addView(bar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        barLp.topMargin = dp(car() ? 0 : 12);
+        body.addView(bar, barLp);
 
         final TextView status = LiteKit.text(this, "支持五个官方音源，自动选择可用结果。", 10.5f,
                 LiteKit.WEAK);
@@ -1133,7 +1239,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
 
     // ---------------- Library ----------------
 
-    private View buildLibrary() {
+    private View buildMy() {
         ScrollView sv = scrollPage();
         LinearLayout body = pageBody(sv);
         if (openPlaylist != null && openPlaylist.length() > 0) {
@@ -1141,10 +1247,31 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             return sv;
         }
 
+        if (!car()) {
+            body.addView(brandLine(false, true));
+            body.addView(pageHeading("我的", "曲库、收藏与云同步"));
+        }
+
         final List<Song> favs = new FavoritesStore(this).getAll();
         final List<Song> recents = new RecentlyStore(this).getAll();
         PlaylistStore ps = new PlaylistStore(this);
         final List<String> names = ps.names();
+
+        addProfile(body);
+
+        LinearLayout libHead = LiteKit.row(this);
+        libHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = LiteKit.bold(this, "我的曲库", car() ? 17 : 20, LiteKit.TEXT);
+        libHead.addView(title, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView total = LiteKit.text(this, favs.size() + " 收藏 · " + recents.size() + " 最近 · "
+                + names.size() + " 歌单", 9.5f, LiteKit.WEAK);
+        libHead.addView(total);
+        LinearLayout.LayoutParams lhlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lhlp.topMargin = dp(18);
+        body.addView(libHead, lhlp);
+
         body.addView(libraryTabs(favs.size(), recents.size(), names.size()));
 
         if (libTab == 2) {
@@ -1158,6 +1285,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                             public void onClick(View v) { newPlaylistDialog(); }
                         });
             } else {
+                body.addView(playlistShelf(names, ps));
                 for (int i = 0; i < names.size(); i++) {
                     body.addView(playlistRow(names.get(i), ps));
                 }
@@ -1166,8 +1294,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         }
 
         final List<Song> list = libTab == 0 ? favs : recents;
-        String title = libTab == 0 ? "收藏" : "最近播放";
-        body.addView(libraryHeader(title + " · " + list.size() + " 首",
+        String titleText = libTab == 0 ? "收藏" : "最近播放";
+        body.addView(libraryHeader(titleText + " · " + list.size() + " 首",
                 list.isEmpty() ? null : "播放全部", new View.OnClickListener() {
                     public void onClick(View v) {
                         if (service == null) { toast("播放器还在准备"); return; }
@@ -1176,8 +1304,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                     }
                 }));
         if (list.isEmpty()) {
-            emptyState(body, libTab == 0 ? "收藏夹是空的" : "还没有播放记录",
-                    libTab == 0 ? "在歌曲右侧点爱心，就会出现在这里" : "搜索一首歌，开始你的播放记录",
+            emptyState(body, libTab == 0 ? "还没有收藏" : "还没有播放记录",
+                    libTab == 0 ? "在播放页点一下爱心，就会出现在这里" : "搜索一首歌，开始你的播放记录",
                     "去搜索", new View.OnClickListener() {
                         public void onClick(View v) { showPage(PAGE_SEARCH); }
                     });
@@ -1190,11 +1318,117 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         return sv;
     }
 
+    /** 我的页顶部只留一行账号状态，不再叠一张大账号卡。 */
+    private void addProfile(LinearLayout body) {
+        final boolean logged = LiteCloud.loggedIn(this);
+        LinearLayout row = LiteKit.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(2), dp(8), dp(2), dp(10));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout avatar = new FrameLayout(this);
+        avatar.setBackground(LiteKit.round(0x1FD8FF57, dp(24)));
+        if (logged) {
+            String nick = LiteCloud.nick(this);
+            String letter = nick != null && nick.length() > 0 ? nick.substring(0, 1) : "Y";
+            TextView initial = LiteKit.bold(this, letter, 18, LiteKit.ACCENT);
+            initial.setGravity(Gravity.CENTER);
+            avatar.addView(initial, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        } else {
+            ImageView mine = LiteKit.icon(this, LiteIcons.MINE, LiteKit.DIM, 22);
+            FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(dp(22), dp(22),
+                    Gravity.CENTER);
+            avatar.addView(mine, mlp);
+        }
+        row.addView(avatar, new LinearLayout.LayoutParams(dp(46), dp(46)));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ilp.leftMargin = dp(12);
+        row.addView(info, ilp);
+        String name = logged ? (LiteCloud.nick(this).length() > 0
+                ? LiteCloud.nick(this) : "YUMI 用户") : "未登录";
+        info.addView(LiteKit.bold(this, name, 15.5f, LiteKit.TEXT));
+        String sub = logged ? ("ID " + LiteCloud.id(this) + "  ·  云同步已开启")
+                : "登录后同步收藏、歌单与最近播放";
+        TextView subT = LiteKit.text(this, sub, 9.5f, LiteKit.WEAK);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = dp(3);
+        info.addView(subT, slp);
+
+        if (logged) {
+            TextView sync = action("同步", new View.OnClickListener() {
+                public void onClick(View v) { syncCloud(); }
+            });
+            row.addView(sync);
+        } else {
+            TextView login = pill("登录", true, new View.OnClickListener() {
+                public void onClick(View v) { loginDialog(); }
+            });
+            login.setPadding(dp(14), dp(6), dp(14), dp(6));
+            row.addView(login);
+            TextView reg = action("注册", new View.OnClickListener() {
+                public void onClick(View v) { registerDialog(); }
+            });
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.leftMargin = dp(2);
+            row.addView(reg, rlp);
+        }
+        body.addView(row);
+        body.addView(divider());
+    }
+
+    /** 歌单横向货架：只露出前三张封面，后面用行列表承接。 */
+    private View playlistShelf(List<String> names, PlaylistStore ps) {
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = LiteKit.row(this);
+        row.setPadding(0, dp(4), 0, dp(8));
+        for (int i = 0; i < Math.min(3, names.size()); i++) {
+            final String name = names.get(i);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            ImageView cover = new ImageView(this);
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cover.setImageBitmap(LiteKit.placeholder(this, dp(100)));
+            card.addView(cover, new LinearLayout.LayoutParams(dp(100), dp(100)));
+            String url = ps.coverOf(name);
+            if (url != null && url.length() > 0) {
+                LiteArt.load(cover, url, dp(100), dp(14));
+            }
+            TextView t = LiteKit.bold(this, name, 10.5f, LiteKit.TEXT);
+            t.setSingleLine(true);
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    dp(100), ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.topMargin = dp(7);
+            card.addView(t, tlp);
+            TextView n = LiteKit.text(this, ps.songCount(name) + " 首", 9, LiteKit.WEAK);
+            card.addView(n);
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    dp(100), ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) clp.leftMargin = dp(10);
+            row.addView(card, clp);
+            LiteKit.press(card);
+            card.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { openPlaylist = name; showPage(PAGE_MY); }
+            });
+        }
+        hs.addView(row, new HorizontalScrollView.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return hs;
+    }
+
     private View libraryTabs(int favCount, int recentCount, int playlistCount) {
         LinearLayout track = new LinearLayout(this);
         track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setPadding(dp(4), dp(4), dp(4), dp(4));
-        track.setBackground(LiteKit.glassSoft(this, dp(20)));
+        track.setPadding(0, dp(8), 0, dp(2));
         addLibraryTab(track, "收藏", favCount, 0);
         addLibraryTab(track, "最近", recentCount, 1);
         addLibraryTab(track, "歌单", playlistCount, 2);
@@ -1206,21 +1440,29 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         LinearLayout cell = new LinearLayout(this);
         cell.setOrientation(LinearLayout.VERTICAL);
         cell.setGravity(Gravity.CENTER);
-        cell.setPadding(dp(2), dp(3), dp(2), dp(3));
-        cell.setBackground(on ? LiteKit.round(0x242FC6C6, dp(15)) : null);
+        cell.setPadding(dp(9), dp(4), dp(9), 0);
         TextView t = LiteKit.bold(this, label, 11.5f, on ? LiteKit.ACCENT : LiteKit.DIM);
         t.setGravity(Gravity.CENTER);
         cell.addView(t);
-        TextView n = LiteKit.text(this, String.valueOf(count), 9.2f, on ? 0xCC2FC6C6 : LiteKit.WEAK);
+        TextView n = LiteKit.text(this, String.valueOf(count), 9.2f,
+                on ? LiteKit.ACCENT : LiteKit.WEAK);
         n.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         nlp.topMargin = dp(1);
         cell.addView(n, nlp);
-        track.addView(cell, new LinearLayout.LayoutParams(0, dp(46), 1f));
+        View underline = new View(this);
+        underline.setBackgroundColor(on ? LiteKit.ACCENT : 0x00000000);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(dp(18), dp(2));
+        ulp.topMargin = dp(6);
+        cell.addView(underline, ulp);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (track.getChildCount() > 0) clp.leftMargin = dp(4);
+        track.addView(cell, clp);
         LiteKit.press(cell);
         cell.setOnClickListener(new View.OnClickListener() {
-            public void onClick(View v) { libTab = tab; showPage(PAGE_LIBRARY); }
+            public void onClick(View v) { libTab = tab; showPage(PAGE_MY); }
         });
     }
 
@@ -1229,6 +1471,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         h.setOrientation(LinearLayout.HORIZONTAL);
         h.setGravity(Gravity.CENTER_VERTICAL);
         h.setPadding(0, dp(18), 0, dp(6));
+        h.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         h.addView(LiteKit.bold(this, title, 13, LiteKit.TEXT),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         if (actionText != null) h.addView(action(actionText, l));
@@ -1272,6 +1516,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
 
     private void buildPlaylistDetail(LinearLayout body, final String name) {
         LinearLayout head = LiteKit.row(this);
+        head.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         ImageView back = LiteKit.icon(this, LiteIcons.BACK, LiteKit.TEXT, 20);
         back.setPadding(dp(7), dp(7), dp(7), dp(7));
         LiteKit.press(back);
@@ -1295,7 +1541,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         slp.bottomMargin = dp(8);
         body.addView(sub, slp);
         if (!songs.isEmpty()) {
-            TextView all = LiteKit.bold(this, "播放全部", 11.5f, 0xFF06272B);
+            TextView all = LiteKit.bold(this, "播放全部", 11.5f, LiteKit.ACCENT_DARK);
             all.setGravity(Gravity.CENTER);
             all.setPadding(dp(14), dp(8), dp(14), dp(8));
             all.setBackground(LiteKit.round(LiteKit.ACCENT, dp(16)));
@@ -1336,6 +1582,9 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     private View buildSettings() {
         ScrollView sv = scrollPage();
         LinearLayout body = pageBody(sv);
+        if (!car()) {
+            body.addView(backHeading("设置", "基础、显示与云同步"));
+        }
 
         body.addView(section("显示"));
         LinearLayout display = (LinearLayout) card(18);
@@ -1740,7 +1989,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     }
 
     private TextView dialogButton(String text, final boolean accent, final View.OnClickListener l) {
-        TextView t = LiteKit.bold(this, text, 12, accent ? 0xFF06272B : LiteKit.TEXT);
+        TextView t = LiteKit.bold(this, text, 12, accent ? LiteKit.ACCENT_DARK : LiteKit.TEXT);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(16), dp(10), dp(16), dp(10));
         t.setBackground(LiteKit.round(accent ? LiteKit.ACCENT : 0x1FFFFFFF, dp(18)));
@@ -1965,7 +2214,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 LiteCloud.login(LiteActivity.this, a, p, new LiteCloud.Callback() {
                     public void done(boolean ok, String message) {
                         toast(message);
-                        if (ok) showPage(PAGE_SETTINGS);
+                        if (ok) showPage(page == PAGE_SETTINGS ? PAGE_SETTINGS : PAGE_MY);
                     }
                 });
             }
@@ -2003,7 +2252,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                 LiteCloud.register(LiteActivity.this, n, p, new LiteCloud.Callback() {
                     public void done(boolean ok, String message) {
                         toast(message);
-                        if (ok) showPage(PAGE_SETTINGS);
+                        if (ok) showPage(page == PAGE_SETTINGS ? PAGE_SETTINGS : PAGE_MY);
                     }
                 });
             }
@@ -2037,7 +2286,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
         LiteCloud.sync(this, new LiteCloud.Callback() {
             public void done(boolean ok, String message) {
                 toast(message);
-                if (ok) showPage(PAGE_SETTINGS);
+                if (ok) showPage(page == PAGE_SETTINGS ? PAGE_SETTINGS : PAGE_MY);
             }
         });
     }
@@ -2243,10 +2492,10 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             public void onClick(View v) { if (service != null) service.prev(); }
         });
         ctrl.addView(prev, new LinearLayout.LayoutParams(dp(44), dp(44)));
-        playerPlay = LiteKit.icon(this, LiteIcons.PLAY, 0xFF06272B, 28);
+        playerPlay = LiteKit.icon(this, LiteIcons.PLAY, LiteKit.ACCENT_DARK, 28);
         playerPlay.setPadding(dp(14), dp(14), dp(14), dp(14));
         GradientDrawable playBg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF8DF3F1, 0xFF35D2D2, 0xFF149C9C});
+                new int[]{0xFFF4FFC0, 0xFFD8FF57, 0xFFA8C638});
         playBg.setShape(GradientDrawable.OVAL);
         playerPlay.setBackground(playBg);
         LiteKit.press(playerPlay);
@@ -2419,8 +2668,8 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             miniTitle.setText(safe(song.name));
             miniArtist.setText(safe(song.artist) + "  ·  " + song.sourceName());
             miniPlay.setImageBitmap(LiteIcons.icon(service.isPlaying() ? LiteIcons.PAUSE : LiteIcons.PLAY,
-                    LiteKit.TEXT, dp(20)));
-            LiteArt.load(miniCover, song.picUrl, dp(46), dp(10));
+                    LiteKit.TEXT, dp(18)));
+            LiteArt.load(miniCover, song.picUrl, dp(40), dp(10));
         }
         if (playerOpen && playerOverlay != null) {
             playerTitle.setText(safe(song.name));
@@ -2431,7 +2680,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
                     : service.getError() != 0 ? service.getErrorText() : "官方音源 · " + song.sourceName());
             playerMode.setText(service.modeName());
             playerPlay.setImageBitmap(LiteIcons.icon(service.isPlaying() ? LiteIcons.PAUSE : LiteIcons.PLAY,
-                    0xFF06272B, dp(28)));
+                    LiteKit.ACCENT_DARK, dp(28)));
             int dur = service.getDuration();
             int pos = service.getPosition();
             playerSeek.setMax(Math.max(1, dur));
@@ -2528,7 +2777,7 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(dp(6), dp(9), dp(6), dp(9));
-            if (i == service.getIndex()) row.setBackground(LiteKit.round(0x1A2FC6C6, dp(10)));
+            if (i == service.getIndex()) row.setBackground(LiteKit.round(0x1AD8FF57, dp(10)));
             TextView num = LiteKit.text(this, String.valueOf(i + 1), 9.5f,
                     i == service.getIndex() ? LiteKit.ACCENT : LiteKit.WEAK);
             row.addView(num, new LinearLayout.LayoutParams(dp(24), ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -2571,6 +2820,12 @@ public class LiteActivity extends Activity implements LitePlayerService.Listener
     public void onBackPressed() {
         if (queueOpen) { closeQueue(); return; }
         if (playerOpen) { closePlayer(); return; }
+        if (page == PAGE_SETTINGS) { showPage(PAGE_MY); return; }
+        if (page == PAGE_MY && openPlaylist != null && openPlaylist.length() > 0) {
+            openPlaylist = "";
+            showPage(PAGE_MY);
+            return;
+        }
         if (page != PAGE_HOME) { showPage(PAGE_HOME); return; }
         super.onBackPressed();
     }

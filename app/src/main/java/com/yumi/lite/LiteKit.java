@@ -27,7 +27,9 @@ public final class LiteKit {
     public static final int TEXT = 0xFFF2F6F8;
     public static final int DIM = 0xFF8C99A6;
     public static final int WEAK = 0xFF5E6A76;
-    public static final int ACCENT = 0xFF2FC6C6;
+    public static final int ACCENT = 0xFFD8FF57;
+    public static final int ACCENT_DARK = 0xFF11150A;
+    public static final int ICE = 0xFF7CE7FF;
 
     private LiteKit() { }
 
